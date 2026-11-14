@@ -1,6 +1,10 @@
 import { sourceProgress, reportLinked } from "./progress.ts";
 import { computeDependencyPlan, type DependencyPlan } from "./plan.ts";
-import { platformOmissionSummary, selectPlatformGraph } from "./platform.ts";
+import {
+  platformOmissionSummary,
+  unmetPeerSummary,
+  selectPlatformGraph,
+} from "./platform.ts";
 import type { RuntimePlatform } from "../resolve/resolver.ts";
 import { findWorkspaceRoot } from "./workspaces.ts";
 import { assertSupportedSourcePayload } from "./source-policy.ts";
@@ -682,6 +686,8 @@ export async function installProject(
       activeResolution.omissions ?? [],
     );
     if (omissionSummary) warnings.push(omissionSummary);
+    const peerSummary = unmetPeerSummary(resolved.unmetPeers ?? []);
+    if (peerSummary) warnings.push(peerSummary);
     for (const stage of ["preinstall", "install", "postinstall"])
       if (manifest.scripts?.[stage])
         warnings.push(

@@ -12,6 +12,7 @@ import type { NpmLockDoc } from "../lockfile/types.ts";
 import type {
   FinalizedGraph,
   ResolvedOccurrence,
+  UnmetPeer,
 } from "../resolve/resolver.ts";
 import { parseRequirement } from "../resolve/spec.ts";
 import { sourceIdOf, sha512Hex } from "../util/hash.ts";
@@ -41,11 +42,14 @@ export function importNpmLock(
         : "";
     }
   };
+  const unmetPeers: UnmetPeer[] = [];
   const load = (
     location: string,
     edgeName: string,
     spec: string,
     parentContext: OverrideContext,
+    /** Requester label when this edge is a peer requirement. */
+    peerOf?: string,
   ): ResolvedOccurrence => {
     const selected = overrides.select(parentContext, edgeName, spec);
     spec = selected.spec;
@@ -79,8 +83,21 @@ export function importNpmLock(
     if (
       request.targetKind !== "tag" &&
       !satisfies(entry.version, request.targetSpec)
-    )
-      throw lockMismatch("npm selection disagrees with a manifest requirement");
+    ) {
+      // npm writes unmet peers below the project's direct dependencies
+      // ("overriding peer dependency") and installs the selection anyway.
+      // Keep npm's exact selection and report it; every other edge must match.
+      if (peerOf === undefined)
+        throw lockMismatch(
+          "npm selection disagrees with a manifest requirement",
+        );
+      unmetPeers.push({
+        peer: edgeName,
+        range: spec,
+        found: entry.version,
+        requiredBy: peerOf,
+      });
+    }
     // Every incoming edge must satisfy its requirement, including a cycle or
     // a location already selected by a different dependency.
     if (existing) return existing;
@@ -175,6 +192,7 @@ export function importNpmLock(
         dep,
         requirement.spec,
         selected.context,
+        requirement.kind === "peer" ? `${name}@${entry.version}` : undefined,
       );
       node.edges.push({
         name: dep,
@@ -199,5 +217,6 @@ export function importNpmLock(
   return {
     nodes: [...locations.values()].sort((a, b) => a.key.localeCompare(b.key)),
     roots,
+    ...(unmetPeers.length ? { unmetPeers } : {}),
   };
 }

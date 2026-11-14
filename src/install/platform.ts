@@ -184,3 +184,27 @@ export function selectWorkspacePlatform(
       })),
   };
 }
+
+/**
+ * One summary line for unmet peers, like pnpm's "unmet peer" notice. The
+ * selection is npm's; zyrk only reports it.
+ */
+export function unmetPeerSummary(
+  unmet: ReadonlyArray<{
+    peer: string;
+    range: string;
+    found: string;
+    requiredBy: string;
+  }>,
+): string | undefined {
+  if (unmet.length === 0) return undefined;
+  const clean = (value: string) => value.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+  const shown = unmet
+    .slice(0, 3)
+    .map(
+      (item) =>
+        `${clean(item.requiredBy)} wants ${clean(item.peer)}@${clean(item.range)} (found ${clean(item.found)})`,
+    );
+  const more = unmet.length > 3 ? `; and ${unmet.length - 3} more` : "";
+  return `${unmet.length} unmet peer ${unmet.length === 1 ? "dependency" : "dependencies"}, installed as npm would: ${shown.join("; ")}${more}. Review ${unmet.length === 1 ? "it" : "them"} if the affected tools misbehave.`;
+}
