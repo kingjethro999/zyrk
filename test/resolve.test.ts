@@ -631,3 +631,86 @@ describe("integrity and protocol failures", () => {
     }
   });
 });
+
+describe("metadata warming", () => {
+  /** A wide, deep graph served with latency, counting requests in flight. */
+  class SlowProvider extends FakeProvider {
+    inFlight = 0;
+    peak = 0;
+    requests: string[] = [];
+    override async packument(name: string): Promise<Packument> {
+      this.requests.push(name);
+      this.inFlight++;
+      this.peak = Math.max(this.peak, this.inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return await super.packument(name);
+      } finally {
+        this.inFlight--;
+      }
+    }
+  }
+  const docs = (): Array<[string, Packument]> => {
+    const all: Array<[string, Packument]> = [];
+    const leaves = Array.from({ length: 30 }, (_, i) => `leaf${i}`);
+    for (const leaf of leaves)
+      all.push([leaf, packumentOf(leaf, [{ version: "1.0.0" }])]);
+    for (let i = 0; i < 6; i++)
+      all.push([
+        `mid${i}`,
+        packumentOf(`mid${i}`, [
+          {
+            version: "1.0.0",
+            deps: Object.fromEntries(
+              leaves.slice(i * 5, i * 5 + 10).map((leaf) => [leaf, "^1.0.0"]),
+            ),
+          },
+        ]),
+      ]);
+    all.push([
+      "app",
+      packumentOf("app", [
+        {
+          version: "1.0.0",
+          deps: Object.fromEntries(
+            Array.from({ length: 6 }, (_, i) => [`mid${i}`, "^1.0.0"]),
+          ),
+        },
+      ]),
+    ]);
+    return all;
+  };
+
+  it("overlaps registry round trips without changing the selected graph", async () => {
+    const slow = new SlowProvider(docs());
+    const warmed = await resolveRequirements({
+      provider: slow,
+      requirements: [{ name: "app", spec: "^1.0.0" }],
+    });
+    const serial = await resolveRequirements({
+      provider: new FakeProvider(docs()),
+      requirements: [{ name: "app", spec: "^1.0.0" }],
+    });
+    expect(warmed).toEqual(serial);
+    expect(slow.peak).toBeGreaterThan(1);
+    // A serial walk never has more than one request in flight.
+    expect(slow.peak).toBeLessThanOrEqual(16);
+    // Each package's metadata is fetched once, warm or not.
+    expect(new Set(slow.requests).size).toBe(slow.requests.length);
+  });
+
+  it("still reports a missing package found while warming", async () => {
+    const provider = new SlowProvider([
+      [
+        "app",
+        packumentOf("app", [{ version: "1.0.0", deps: { ghost: "^1.0.0" } }]),
+      ],
+    ]);
+    await expect(
+      resolveRequirements({
+        provider,
+        requirements: [{ name: "app", spec: "^1.0.0" }],
+      }),
+    ).rejects.toThrow(/ghost/);
+  });
+});

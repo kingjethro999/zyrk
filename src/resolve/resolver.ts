@@ -46,6 +46,9 @@ export type MetadataProvider = {
 
 export type EdgeKind = "prod" | "optional" | "peer";
 
+/** Registry metadata requests warmed in parallel ahead of the serial walk. */
+const WARM_CONCURRENCY = 16;
+
 export type ResolvedEdge = {
   /** Dependency name as it appears in `node_modules` (alias-aware). */
   name: string;
@@ -116,8 +119,21 @@ export function currentPlatform(): RuntimePlatform {
   return result;
 }
 
+/**
+ * A required peer whose range the selected version does not satisfy. npm
+ * and pnpm accept these below the project's direct dependencies with a
+ * warning; zyrk records them so install can report them the same way.
+ */
+export type UnmetPeer = {
+  peer: string;
+  range: string;
+  found: string;
+  requiredBy: string;
+};
+
 export type FinalizedGraph = {
   omissions?: ResolutionOmission[];
+  unmetPeers?: UnmetPeer[];
   nodes: ResolvedOccurrence[];
   /** Root requirement edge name -> occurrence key. */
   roots: Array<{ name: string; target: string }>;
@@ -127,11 +143,23 @@ export async function resolveRequirements(
   options: ResolveOptions,
 ): Promise<FinalizedGraph> {
   const state = new ResolverState(options);
+  try {
+    return await resolveWithState(state, options);
+  } finally {
+    state.stopWarming();
+  }
+}
+
+async function resolveWithState(
+  state: ResolverState,
+  options: ResolveOptions,
+): Promise<FinalizedGraph> {
   const rootFrame: Frame = {
     label: "<root>",
     children: [],
     overrideContext: state.overrides.root,
   };
+  state.warm(options.requirements);
   const seenRoots = new Set<string>();
   for (const requirement of [...options.requirements].sort((a, b) =>
     compareStrings(a.name, b.name),
@@ -217,6 +245,8 @@ class ResolverState {
   readonly platform: RuntimePlatform;
   readonly preservePlatformVariants: boolean;
   readonly omissions: ResolutionOmission[] = [];
+  /** Latest unmet binding per requester and peer; cleared once satisfied. */
+  private readonly unmet = new Map<Occurrence, Map<string, UnmetPeer>>();
   readonly expires: number;
   private peerExpansions = 0;
   constructor(options: ResolveOptions) {
@@ -262,6 +292,54 @@ class ResolverState {
           !positive.includes("any"))
       )
         throw new PlatformMismatch(name);
+    }
+  }
+
+  // Speculative metadata warming. The tree walk below is deliberately
+  // serial and deterministic; without warming, every package costs one
+  // registry round trip in sequence. Warming fetches the metadata a walk is
+  // about to need, a few requests at a time, into the same per-name caches
+  // the walk reads. Selection and results are unchanged: a packument covers
+  // every version of its package, and a wrong guess only costs a fetch.
+  private readonly warmed = new Set<string>();
+  private warmActive = 0;
+  private readonly warmWaiting: Array<() => void> = [];
+  private warmStopped = false;
+
+  warm(deps: Iterable<{ name: string; spec: string }>): void {
+    for (const dep of deps) {
+      const key = `${dep.name}\0${dep.spec}`;
+      if (this.warmStopped || this.warmed.has(key)) continue;
+      this.warmed.add(key);
+      const run = (): void => {
+        if (this.warmStopped) return;
+        this.warmActive++;
+        void this.warmOne(dep).finally(() => {
+          this.warmActive--;
+          this.warmWaiting.shift()?.();
+        });
+      };
+      if (this.warmActive < WARM_CONCURRENCY) run();
+      else this.warmWaiting.push(run);
+    }
+  }
+
+  stopWarming(): void {
+    this.warmStopped = true;
+    this.warmWaiting.length = 0;
+  }
+
+  private async warmOne(dep: { name: string; spec: string }): Promise<void> {
+    try {
+      if (Date.now() >= this.expires) return;
+      const { entry } = await selectVersion(
+        this,
+        parseRequirement(dep.name, dep.spec),
+      );
+      this.warm(regularDepsOf(entry));
+    } catch {
+      // Warming is advisory. The walk makes the same requests itself and
+      // reports every real failure, including ones the cache remembers.
     }
   }
 
@@ -416,7 +494,9 @@ class ResolverState {
       overrideContext: override.context,
     };
     const childChain = [...chain, parentFrame];
-    for (const dep of regularDepsOf(entry)) {
+    const deps = regularDepsOf(entry);
+    this.warm(deps);
+    for (const dep of deps) {
       const child = await this.buildChild(
         selfFrame,
         childChain,
@@ -464,8 +544,22 @@ class ResolverState {
     const current = occ.peerBindings.get(spec.name);
     const lookup = lookupPeer(occ, spec.name, spec.range);
     if (lookup.status === "conflict") {
-      throw peerConflict(occ, spec, lookup.found);
+      // Like npm, refuse only when a direct dependency of the project asks
+      // for the peer; deeper conflicts keep the version already in the tree.
+      const fallback = lookup.links[0];
+      if (occ.chain.length <= 1 || fallback === undefined)
+        throw peerConflict(occ, spec, lookup.found);
+      let perOcc = this.unmet.get(occ);
+      if (perOcc === undefined) this.unmet.set(occ, (perOcc = new Map()));
+      perOcc.set(spec.name, {
+        peer: spec.name,
+        range: spec.range,
+        found: fallback.child.version,
+        requiredBy: `${occ.name}@${occ.version}`,
+      });
+      return this.attachPeer(occ, spec, fallback.child);
     }
+    this.unmet.get(occ)?.delete(spec.name);
     if (lookup.status === "absent") {
       if (spec.optional) {
         if (current === undefined) {
@@ -567,7 +661,9 @@ class ResolverState {
     perOcc.set(spec.name, fresh);
     this.occurrences.push(fresh);
     const selfFrame = this.frameOf(fresh);
-    for (const dep of regularDepsOf(entry)) {
+    const deps = regularDepsOf(entry);
+    this.warm(deps);
+    for (const dep of deps) {
       const child = await this.buildChild(
         selfFrame,
         fresh.chain,
@@ -659,6 +755,19 @@ class ResolverState {
           this.provider.originFor?.(occ.name) ?? this.provider.origin,
         ),
       );
+    const unmetPeers = [...reachable]
+      .flatMap((occ) => [...(this.unmet.get(occ)?.values() ?? [])])
+      .sort((a, b) =>
+        compareStrings(
+          `${a.requiredBy}\0${a.peer}\0${a.found}`,
+          `${b.requiredBy}\0${b.peer}\0${b.found}`,
+        ),
+      )
+      .filter(
+        (item, index, all) =>
+          index === 0 ||
+          JSON.stringify(item) !== JSON.stringify(all[index - 1]),
+      );
     const roots = rootLinks.map((link) => {
       const target = keys.get(link.child);
       if (target === undefined)
@@ -669,6 +778,7 @@ class ResolverState {
       nodes,
       roots,
       ...(this.omissions.length ? { omissions: this.omissions } : {}),
+      ...(unmetPeers.length ? { unmetPeers } : {}),
     };
   }
 }
@@ -759,7 +869,11 @@ async function selectVersion(
 type LookupResult =
   | { status: "bound"; target: Occurrence }
   | { status: "absent" }
-  | { status: "conflict"; found: Array<{ version: string; via: string }> };
+  | {
+      status: "conflict";
+      links: ChildLink[];
+      found: Array<{ version: string; via: string }>;
+    };
 
 /**
  * Nearest-first peer lookup from the requesting occurrence outward: its own
@@ -790,6 +904,7 @@ function lookupPeer(
     if (first !== undefined) return { status: "bound", target: first.child };
     return {
       status: "conflict",
+      links: matches,
       found: matches.map((link) => ({
         version: link.child.version,
         via: level.label,
