@@ -19,7 +19,7 @@
     "format": "prettier --write .",
     "version:bump": "node scripts/bump-version.js",
     "setup:hooks": "git config core.hooksPath .githooks",
-    "build": "node init && tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json",
     "prepublishOnly": "node bin/zyrk.js run build"
   },
   "dependencies": {
