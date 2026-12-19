@@ -1,4 +1,4 @@
-/** Source-bound build review and whole-project private generations (§11–12). */
+/** Source-bound build review and project-private generations (§11–12). */
 import {
   readFile,
   mkdir,
@@ -6,7 +6,9 @@ import {
   chmod,
   symlink,
   lstat,
+  readdir,
   realpath,
+  unlink,
 } from "node:fs/promises";
 import { constants } from "node:fs";
 import * as path from "node:path";
@@ -20,7 +22,13 @@ import type { RealizeResult } from "../store/realize.ts";
 import type { ResolvedOccurrence } from "../resolve/resolver.ts";
 import { sha512Hex } from "../util/hash.ts";
 import { canonicalJson } from "../util/json.ts";
-import { isErrno, pathExists, writeFileAtomic } from "../util/fsx.ts";
+import {
+  isErrno,
+  pathExists,
+  rmrfNoFollow,
+  writeFileAtomic,
+} from "../util/fsx.ts";
+import { openStoreDb } from "../store/db.ts";
 import { superviseChild } from "../util/proc.ts";
 import { redactSecrets } from "../log.ts";
 import { acquireLock } from "../util/locks.ts";
@@ -424,16 +432,79 @@ export type MaterializeProgressEvent = {
   package: { name: string; version: string };
 };
 
+/**
+ * Keys that must be copied for `writable` keys to be writable: the keys
+ * themselves and every package that links to one, transitively. A shared
+ * package's links are fixed, so it can only ever reach the shared copy.
+ */
+export function privateClosure(
+  graph: GraphDoc,
+  writable: ReadonlySet<string>,
+): Set<string> {
+  const parents = new Map<string, string[]>();
+  for (const node of graph.nodes)
+    for (const edge of node.edges) {
+      const list = parents.get(edge.target);
+      if (list) list.push(node.key);
+      else parents.set(edge.target, [node.key]);
+    }
+  const closure = new Set<string>();
+  const pending = [...writable];
+  for (;;) {
+    const key = pending.pop();
+    if (key === undefined) return closure;
+    if (closure.has(key)) continue;
+    closure.add(key);
+    pending.push(...(parents.get(key) ?? []));
+  }
+}
+
+/**
+ * Keys reachable from `keys` through dependency edges, including the keys.
+ * A build script may write into anything it can resolve, so a built
+ * package's whole dependency tree is copied with it.
+ */
+export function dependencyClosure(
+  graph: GraphDoc,
+  keys: Iterable<string>,
+): Set<string> {
+  const byKey = new Map(graph.nodes.map((node) => [node.key, node]));
+  const closure = new Set<string>();
+  const pending = [...keys];
+  for (;;) {
+    const key = pending.pop();
+    if (key === undefined) return closure;
+    if (closure.has(key)) continue;
+    closure.add(key);
+    for (const edge of byKey.get(key)?.edges ?? []) pending.push(edge.target);
+  }
+}
+
+/** Independent file copies in flight while materializing a private graph. */
+const COPY_CONCURRENCY = 16;
+
 export async function materializePrivate(options: {
   project: string;
   store: Store;
   graph: GraphDoc;
   generationId: string;
+  /**
+   * Packages that must be writable (approved builds, patches, mutable
+   * packages). Only they and their ancestors are copied; every other package
+   * stays linked to its shared realization in `shared`. Omitted, the whole
+   * graph is copied.
+   */
+  writable?: ReadonlySet<string>;
+  shared?: RealizeResult;
+  /** An earlier result for this generation to extend with more writable keys. */
+  extend?: RealizeResult;
   onProgress?: (event: MaterializeProgressEvent) => void;
 }): Promise<RealizeResult> {
   const project = await realpath(options.project);
   if (!/^gen1_[a-z2-7]+$/.test(options.generationId))
     fail("Private generation identity is invalid.");
+  if (options.writable !== undefined && options.shared === undefined)
+    fail("A partial private graph needs its shared realization.");
   const control = path.join(project, ".zyrk-local");
   const generations = path.join(control, "generations");
   for (const directory of [control, generations]) {
@@ -447,35 +518,60 @@ export async function materializePrivate(options: {
       fail("Private generation parent must be a real directory.");
   }
   const base = path.join(generations, options.generationId);
-  try {
-    await mkdir(base, { mode: 0o700 });
-  } catch (cause) {
-    if (isErrno(cause, "EEXIST"))
-      fail("Private generation already exists; use a fresh identity.");
-    throw cause;
+  if (options.extend === undefined) {
+    try {
+      await mkdir(base, { mode: 0o700 });
+    } catch (cause) {
+      if (isErrno(cause, "EEXIST"))
+        fail("Private generation already exists; use a fresh identity.");
+      throw cause;
+    }
+  } else {
+    const stat = await lstat(base);
+    if (!stat.isDirectory() || stat.isSymbolicLink())
+      fail("Private generation must be a real directory.");
   }
-  const result: RealizeResult = {
+  const selected =
+    options.writable === undefined
+      ? undefined
+      : privateClosure(options.graph, options.writable);
+  const result: RealizeResult = options.extend ?? {
     realizationDirByKey: new Map(),
     packageDirByKey: new Map(),
     created: [],
     reused: [],
   };
-  const unique = new Map<string, GraphDoc["nodes"][number]>();
+  const privateContexts = new Map<string, GraphDoc["nodes"][number]>();
+  const fresh = new Map<string, GraphDoc["nodes"][number]>();
   for (const node of options.graph.nodes) {
     const context = contextIdFor(options.graph, node.key),
       dir = path.join(base, context),
       pkg = path.join(dir, "node_modules", ...node.name.split("/"));
+    const already = result.packageDirByKey.get(node.key) === pkg;
+    if (!already && selected !== undefined && !selected.has(node.key)) {
+      const sharedDir = options.shared!.realizationDirByKey.get(node.key);
+      const sharedPkg = options.shared!.packageDirByKey.get(node.key);
+      if (sharedDir === undefined || sharedPkg === undefined)
+        fail("Shared realization lacks a selected package.");
+      result.realizationDirByKey.set(node.key, sharedDir);
+      result.packageDirByKey.set(node.key, sharedPkg);
+      continue;
+    }
     result.realizationDirByKey.set(node.key, dir);
     result.packageDirByKey.set(node.key, pkg);
-    if (!unique.has(context)) {
-      unique.set(context, node);
+    if (!privateContexts.has(context)) privateContexts.set(context, node);
+    if (!already && !fresh.has(context)) {
+      fresh.set(context, node);
       result.created.push(context);
       await mkdir(pkg, { recursive: true });
     }
   }
+  // Directories and links first, per package; then file payloads, which
+  // dominate the cost, a bounded number at a time.
+  const copies: Array<() => Promise<void>> = [];
   let materializeCount = 0;
-  const materializeTotal = unique.size;
-  for (const node of unique.values()) {
+  const materializeTotal = fresh.size;
+  for (const node of fresh.values()) {
     materializeCount++;
     options.onProgress?.({
       completed: materializeCount,
@@ -485,44 +581,61 @@ export async function materializePrivate(options: {
     const pkg = result.packageDirByKey.get(node.key)!;
     const source = (await readSourceManifest(options.store, node.sourceId))
       .manifest;
+    const directories = new Set<string>();
     for (const e of source.entries) {
       const file = path.join(pkg, ...e.path.split("/"));
-      if (e.type === "dir") {
-        await mkdir(file, { recursive: true });
-        continue;
-      }
-      await mkdir(path.dirname(file), { recursive: true });
+      if (e.type === "dir") directories.add(file);
+      else directories.add(path.dirname(file));
+    }
+    for (const directory of [...directories].sort())
+      await mkdir(directory, { recursive: true });
+    for (const e of source.entries) {
+      if (e.type === "dir") continue;
+      const file = path.join(pkg, ...e.path.split("/"));
       if (e.type === "symlink") {
         await symlink(e.target, file);
         continue;
       }
-      const verified = await verifyObjectPayload(options.store, {
-        objectId: e.objectId,
-        innerDigestHex: e.innerDigest,
-        modeClass: e.mode,
-        bytes: e.size,
+      copies.push(async () => {
+        const verified = await verifyObjectPayload(options.store, {
+          objectId: e.objectId,
+          innerDigestHex: e.innerDigest,
+          modeClass: e.mode,
+          bytes: e.size,
+        });
+        if (!verified.ok)
+          throw new ZyrkError(
+            "ZYRK_STORE_CORRUPT",
+            "Cannot initialize a private graph from corrupt source.",
+            { remedy: "Repair the verified source before rebuilding." },
+          );
+        await copyFile(
+          objectPathFor(options.store, e.objectId),
+          file,
+          constants.COPYFILE_FICLONE,
+        );
+        await chmod(file, e.mode === "exec" ? 0o755 : 0o644);
+        if ((await lstat(file)).nlink !== 1)
+          throw new ZyrkError(
+            "ZYRK_STORE_CORRUPT",
+            "Private generation unexpectedly shares a writable inode.",
+            { remedy: "Use a filesystem supporting independent file copies." },
+          );
       });
-      if (!verified.ok)
-        throw new ZyrkError(
-          "ZYRK_STORE_CORRUPT",
-          "Cannot initialize a private graph from corrupt source.",
-          { remedy: "Repair the verified source before rebuilding." },
-        );
-      await copyFile(
-        objectPathFor(options.store, e.objectId),
-        file,
-        constants.COPYFILE_FICLONE,
-      );
-      await chmod(file, e.mode === "exec" ? 0o755 : 0o644);
-      if ((await lstat(file)).nlink !== 1)
-        throw new ZyrkError(
-          "ZYRK_STORE_CORRUPT",
-          "Private generation unexpectedly shares a writable inode.",
-          { remedy: "Use a filesystem supporting independent file copies." },
-        );
     }
   }
-  for (const node of unique.values()) {
+  let next = 0;
+  await Promise.all(
+    Array.from(
+      { length: Math.min(COPY_CONCURRENCY, copies.length) },
+      async () => {
+        while (next < copies.length) await copies[next++]!();
+      },
+    ),
+  );
+  // Link every private package, including ones from an extended result:
+  // a dependency that became private must replace its shared link.
+  for (const node of privateContexts.values()) {
     const context = result.realizationDirByKey.get(node.key)!,
       pkg = result.packageDirByKey.get(node.key)!;
     const names = new Set([node.name]);
@@ -532,11 +645,85 @@ export async function materializePrivate(options: {
         ? path.join(pkg, "node_modules", ...edge.name.split("/"))
         : path.join(context, "node_modules", ...edge.name.split("/"));
       await mkdir(path.dirname(slot), { recursive: true });
+      const existing = await lstat(slot).catch(() => null);
+      if (existing?.isSymbolicLink()) await unlink(slot);
+      else if (existing) fail("Private dependency slot is not a link.");
       await symlink(target, slot);
       names.add(edge.name);
     }
   }
   return result;
+}
+/**
+ * Remove private generations the project no longer selects. Install calls
+ * this under the store liveness barrier after activating `keep`, when no
+ * session can lease a superseded generation any more; one that a running
+ * session already leased is kept for the next install to remove.
+ */
+export async function pruneSupersededGenerations(options: {
+  project: string;
+  projectId: string;
+  store: Store;
+  keep: string;
+}): Promise<{ removed: number; retained: number }> {
+  const generations = path.join(
+    await realpath(options.project),
+    ".zyrk-local",
+    "generations",
+  );
+  const parent = await lstat(generations).catch(() => null);
+  if (parent === null) return { removed: 0, retained: 0 };
+  if (!parent.isDirectory() || parent.isSymbolicLink())
+    fail("Private generation parent must be a real directory.");
+  const names = (await readdir(generations)).filter(
+    (name) => /^gen1_[a-z2-7]+$/.test(name) && name !== options.keep,
+  );
+  if (names.length === 0) return { removed: 0, retained: 0 };
+  const db = openStoreDb(options.store.paths.dbFile);
+  try {
+    const leased = new Set<string>();
+    for (const row of db
+      .prepare("SELECT scope_json FROM leases WHERE state='active'")
+      .all()) {
+      let scope: unknown;
+      try {
+        scope = JSON.parse(String(row.scope_json));
+      } catch {
+        // An unreadable lease could name any generation: keep them all.
+        return { removed: 0, retained: names.length };
+      }
+      const id = object(scope) ? scope.generationId : undefined;
+      if (typeof id === "string") leased.add(id);
+    }
+    let removed = 0,
+      retained = 0;
+    for (const name of names) {
+      const row = db
+        .prepare(
+          "SELECT state,project_id FROM generations WHERE generation_id=?",
+        )
+        .get(name) as { state: string; project_id: string } | undefined;
+      if (leased.has(name)) {
+        retained++;
+        continue;
+      }
+      // Never touch a generation recorded as active or owned elsewhere.
+      if (
+        row &&
+        (row.state === "active" || row.project_id !== options.projectId)
+      )
+        continue;
+      await rmrfNoFollow(path.join(generations, name));
+      if (row)
+        db.prepare(
+          "UPDATE generations SET state='abandoned' WHERE generation_id=? AND project_id=? AND state<>'active'",
+        ).run(name, options.projectId);
+      removed++;
+    }
+    return { removed, retained };
+  } finally {
+    db.close();
+  }
 }
 function quote(v: string): string {
   return "'" + v.replaceAll("'", "'\\''") + "'";

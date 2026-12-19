@@ -946,6 +946,8 @@ async function privateDirectories(
       "ZYRK_STORE_CORRUPT",
       "Private generation instance selection is invalid.",
     );
+  // Packages outside the writable closure stay in the shared store.
+  const shared = selectRealizationDirs(store, graph);
   const db = openStoreDb(store.paths.dbFile);
   const directories = new Map<string, string>();
   try {
@@ -986,7 +988,13 @@ async function privateDirectories(
     const byContext = new Map(rows.map((row) => [row.context_id, row.path]));
     for (const node of graph.nodes) {
       const directory = path.join(base, contextIdFor(graph, node.key));
-      if (byContext.get(contextIdFor(graph, node.key)) !== directory)
+      const recorded = byContext.get(contextIdFor(graph, node.key));
+      const sharedDirectory = shared.get(node.key);
+      if (recorded !== undefined && recorded === sharedDirectory) {
+        directories.set(node.key, sharedDirectory);
+        continue;
+      }
+      if (recorded !== directory)
         throw error(
           "ZYRK_DEPLOY_ESCAPE",
           "Private context path is outside its exact selected generation.",

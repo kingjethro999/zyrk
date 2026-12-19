@@ -15,7 +15,9 @@ import {
   candidateDigest,
   approveCandidate,
   reviewBuildCandidates,
+  dependencyClosure,
   materializePrivate,
+  pruneSupersededGenerations,
   buildPrivate,
   type BuildCandidate,
 } from "./private.ts";
@@ -868,14 +870,36 @@ export async function installProject(
     let realized = sharedRealized;
     const generationId = `gen1_${randomId("", 12)}`;
     let privateGraph = false;
-    if (patches.length) {
+    // Packages that must be writable; only they and their ancestors leave
+    // the shared store.
+    const writable = new Set<string>();
+    const privatize = async (keys: Iterable<string>): Promise<void> => {
+      const before = writable.size;
+      for (const key of keys) writable.add(key);
+      if (privateGraph && writable.size === before) return;
       realized = await materializePrivate({
         project,
         store: options.store,
         graph,
         generationId,
+        writable,
+        shared: sharedRealized,
+        ...(privateGraph ? { extend: realized } : {}),
+        onProgress: (p) =>
+          options.onProgress?.({
+            phase: "building",
+            completed: p.completed,
+            total: p.total,
+            package: { ...p.package, status: "building" },
+          }),
       });
       privateGraph = true;
+    };
+    if (patches.length) {
+      const patched = new Set(patches.map((patch) => patch.sourceId));
+      await privatize(
+        activeNodes.filter((n) => patched.has(n.sourceId)).map((n) => n.key),
+      );
       const applied = await applyProjectPatches({
         project,
         store: options.store,
@@ -983,23 +1007,13 @@ export async function installProject(
       builds.length > 0 &&
       (options.ignoreScripts === true || approvedBuilds.length < builds.length);
     if (approvedBuilds.length && !options.ignoreScripts) {
-      if (!privateGraph) {
-        options.onProgress?.({ phase: "building" });
-        realized = await materializePrivate({
-          project,
-          store: options.store,
+      options.onProgress?.({ phase: "building" });
+      await privatize(
+        dependencyClosure(
           graph,
-          generationId,
-          onProgress: (p) =>
-            options.onProgress?.({
-              phase: "building",
-              completed: p.completed,
-              total: p.total,
-              package: { ...p.package, status: "building" },
-            }),
-        });
-        privateGraph = true;
-      }
+          approvedBuilds.map((build) => build.key),
+        ),
+      );
       options.onProgress?.({ phase: "building" });
       await buildPrivate({
         project,
@@ -1038,15 +1052,14 @@ export async function installProject(
             "ZYRK_POLICY_DENIED",
             "A mutable package selector does not match the selected graph.",
           );
-      if (mutable.length && !privateGraph) {
-        realized = await materializePrivate({
-          project,
-          store: options.store,
-          graph,
-          generationId,
-        });
-        privateGraph = true;
-      }
+      if (mutable.length)
+        await privatize(
+          activeNodes
+            .filter(
+              (n) => mutable.includes(n.name) || mutable.includes(n.sourceId),
+            )
+            .map((n) => n.key),
+        );
     }
     if (unbuilt) {
       const skipped = builds.length - approvedBuilds.length;
@@ -1054,10 +1067,16 @@ export async function installProject(
         `${skipped} dependency build ${skipped === 1 ? "script was" : "scripts were"} skipped because approval was not granted; readiness is intentionally unbuilt. Run zyrk approve-builds to review and approve sources.`,
       );
     }
-    if (privateGraph)
+    if (privateGraph) {
+      const copied = activeNodes.filter((n) =>
+        realized.packageDirByKey
+          .get(n.key)!
+          .startsWith(path.join(project, ".zyrk-local") + path.sep),
+      ).length;
       warnings.push(
-        "Using a complete project-private dependency graph; build/runtime writes do not change shared source.",
+        `Using private copies of ${copied} of ${activeNodes.length} packages for builds, patches, or mutable packages; builds run in their copies and the rest link to the shared store.`,
       );
+    }
     const entries: ProjectionEntry[] = selectedRoots.map((r) => ({
       name: r.name,
       linkTarget: realized.packageDirByKey.get(r.target)!,
@@ -1175,6 +1194,24 @@ export async function installProject(
     });
     registration.activate();
     await txn.setState("committed");
+    // Still under the liveness barrier: no session can lease a superseded
+    // generation now, because leases require the active one.
+    try {
+      const pruned = await pruneSupersededGenerations({
+        project,
+        projectId,
+        store: options.store,
+        keep: generationId,
+      });
+      if (pruned.retained > 0)
+        warnings.push(
+          `${pruned.retained} superseded private ${pruned.retained === 1 ? "generation is" : "generations are"} kept while a running zyrk session uses ${pruned.retained === 1 ? "it" : "them"}; the next install removes ${pruned.retained === 1 ? "it" : "them"}.`,
+        );
+    } catch {
+      warnings.push(
+        "Superseded private generations could not be removed; the next install retries.",
+      );
+    }
     // Report only the project's direct dependencies as linked; transitive
     // packages stay internal so summaries read like pnpm's.
     reportLinked(
