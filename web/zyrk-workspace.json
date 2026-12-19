@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "approvedBuilds": [
+    {
+      "name": "unrs-resolver",
+      "version": "1.12.2",
+      "sourceId": "src1_20ad59f657786841959b40d948a3a6e9bcc4836a"
+    }
+  ]
+}
