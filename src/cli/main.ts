@@ -1,4 +1,12 @@
 import { runNextCommand } from "../commands/next.ts";
+import {
+  fetchReleaseBytes,
+  resolveLatestReleaseTag,
+  runSelfUpdateCommand,
+  type SelfUpdateDeps,
+  type SelfUpdateResult,
+} from "../commands/self-update.ts";
+import { superviseChild } from "../util/proc.ts";
 import { createInstallProgress, type InstallCompletion } from "./progress.ts";
 import {
   renderBuildReviews,
@@ -26,7 +34,7 @@ import { revokeBuildApprovals } from "../install/private.ts";
 import { findWorkspaceRoot } from "../install/workspaces.ts";
 import { installRegistry } from "../install/registry.ts";
 import { renderPlanSummary } from "../install/plan.ts";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -110,6 +118,7 @@ const NATIVE_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ["import", "Convert supported npm lock information."],
   ["deploy", "Create self-contained production output."],
   ["docker", "Generate, build, and start the Docker setup."],
+  ["self-update", "Update the zyrk executable itself from GitHub releases."],
   ["completion", "Generate static Bash, Zsh, or Fish completions."],
 ];
 
@@ -145,6 +154,7 @@ const IMPLEMENTED_COMMANDS = new Set([
   "patch-commit",
   "deploy",
   "docker",
+  "self-update",
   "completion",
 ]);
 
@@ -345,6 +355,12 @@ Options:
   --entry <path>     Select the direct Node entry point
 
 Example: zyrk deploy --out release --files dist --entry dist/server.js`,
+  "self-update": `Usage: zyrk self-update [--check] [--force] [--version <vX.Y.Z>|--version=<vX.Y.Z>]
+
+Update the zyrk executable itself to the latest GitHub release: download the release tarball, verify its published SHA-256, then install it with npm --global (the same mechanism as install.sh). No other package is installed globally, and no project, store, or lockfile is touched. --check only reports whether an update is available. --force reinstalls the same version or permits a pinned downgrade.
+
+Example: zyrk self-update
+        zyrk self-update --check --json`,
   docker: `Usage: zyrk docker <init | build | run> [options]
 
 Generate a pinned Docker setup, build its image, or run it locally.
@@ -535,12 +551,18 @@ export function dispatch(
   );
 }
 
+function packageRoot(): string {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+}
+
+/** A source checkout ships src/cli/main.ts; published packages ship dist only. */
+function isSourceCheckout(): boolean {
+  return existsSync(path.join(packageRoot(), "src", "cli", "main.ts"));
+}
+
 function readCliVersion(): string {
   try {
-    const root = path.resolve(
-      path.dirname(fileURLToPath(import.meta.url)),
-      "../..",
-    );
+    const root = packageRoot();
     const pkg = JSON.parse(
       readFileSync(path.join(root, "package.json"), "utf8"),
     ) as {
@@ -566,6 +588,8 @@ export type RunCliOptions = {
   readVersion?: () => string;
   cwd?: string;
   tools?: () => Promise<ToolEnvironment>;
+  /** Partial self-update seams for tests; production uses GitHub releases. */
+  selfUpdate?: Partial<SelfUpdateDeps>;
 };
 
 /** Parse, dispatch, delegate, or run a tool, and emit. The only impure seam. */
@@ -873,6 +897,64 @@ export async function runCli(options: RunCliOptions): Promise<number> {
           parsed,
         ),
       );
+    }
+  }
+  if (!parsed.help && !parsed.version && parsed.command === "self-update") {
+    try {
+      const deps: SelfUpdateDeps = {
+        currentVersion: version,
+        runningFromSource: isSourceCheckout(),
+        resolveLatestTag: () => resolveLatestReleaseTag(),
+        fetchBytes: (url) => fetchReleaseBytes(url),
+        installGlobal: async (tarballPath) => {
+          options.stderr.write(
+            "zyrk: updating the zyrk executable itself via npm (the install.sh mechanism); no other package is installed globally.\n",
+          );
+          try {
+            return (
+              await superviseChild(
+                "npm",
+                ["install", "--global", tarballPath],
+                {
+                  env: options.env,
+                },
+              )
+            ).exitCode;
+          } catch (error) {
+            throw new ZyrkError(
+              "ZYRK_NPM_UNAVAILABLE",
+              "zyrk self-update could not launch npm to install the new release.",
+              {
+                remedy:
+                  "Install Node.js with npm on PATH, or run install.sh manually.",
+                cause: error,
+              },
+            );
+          }
+        },
+        ...options.selfUpdate,
+      };
+      const result: SelfUpdateResult = await runSelfUpdateCommand({
+        args: parsed.commandArgs,
+        deps,
+      });
+      const summary =
+        result.status === "current"
+          ? `zyrk ${result.currentVersion} is up to date (latest ${result.latestVersion}).\n`
+          : result.status === "update-available"
+            ? `Update available: zyrk ${result.currentVersion} -> ${result.latestVersion}. Run zyrk self-update to apply it.\n`
+            : result.status === "reinstalled"
+              ? `Reinstalled zyrk ${result.latestVersion}.\n`
+              : `Updated zyrk ${result.currentVersion} -> ${result.latestVersion}.\n`;
+      return emit({
+        exitCode: 0,
+        stdout: parsed.json
+          ? `${JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, command: "self-update", ...result })}\n`
+          : summary,
+        stderr: "",
+      });
+    } catch (error) {
+      return emit(fail(toZyrkError(error, "zyrk self-update failed."), parsed));
     }
   }
   if (
