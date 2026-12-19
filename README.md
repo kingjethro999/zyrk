@@ -310,6 +310,7 @@ not a sandbox.
 | `repair`                                                                                                                            | Re-fetch corrupt locked sources and publish a new realization closure without editing existing shared inodes.             |
 | `store path/status/verify/gc/pin/unpin`, `projects list/forget`                                                                     | Inspect storage, verify content, and manage explicit retention roots.                                                     |
 | `deploy`, `docker init/build/run`                                                                                                   | Export supported production closures or generate and invoke a pinned Docker setup.                                        |
+| `self-update`                                                                                                                       | Update the zyrk executable itself from the latest GitHub release (SHA-256 verified).                                      |
 | `publish`, `unpublish`, `access`, `deprecate`, `dist-tag`, `owner`, `token`, `adduser`, `login`, `logout`, `whoami`, `ping`, `pack` | Explicitly delegate to your npm CLI.                                                                                      |
 
 ### Patches, recovery, and cleanup
@@ -418,6 +419,23 @@ zyrk install --global <package>
 
 Use npm directly when you want a global package. Installing the zyrk executable
 with npm is separate from asking zyrk to install another package globally.
+
+### Update zyrk itself
+
+```bash
+zyrk self-update           # install the latest GitHub release
+zyrk self-update --check   # report whether an update is available
+zyrk self-update --version vX.Y.Z --force
+```
+
+`self-update` downloads the release tarball and its published SHA-256 file
+from GitHub releases over HTTPS, verifies the digest, and installs only that
+tarball with `npm install --global` — the same mechanism as `install.sh`. It
+is the one deliberate exception to the rule above because it updates zyrk
+itself, never another package; it does not touch any project, lockfile, or
+store, and it refuses to run from a source checkout (update a checkout with
+git). `--force` reinstalls the same version and is required to pin an older
+release. `--json` returns the current and latest versions and the outcome.
 
 Registry write and account operations use your npm installation. zyrk prints a
 disclosure, inherits stdio, and returns the child status. npm uses its own
