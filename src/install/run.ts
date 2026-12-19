@@ -1074,7 +1074,9 @@ export async function installProject(
           .startsWith(path.join(project, ".zyrk-local") + path.sep),
       ).length;
       warnings.push(
-        `Using private copies of ${copied} of ${activeNodes.length} packages for builds, patches, or mutable packages; builds run in their copies and the rest link to the shared store.`,
+        copied === activeNodes.length
+          ? `Using private copies of all ${copied} packages for builds, patches, or mutable packages; builds run in their copies.`
+          : `Using private copies of ${copied} of ${activeNodes.length} packages for builds, patches, or mutable packages; builds run in their copies and the rest link to the shared store.`,
       );
     }
     const entries: ProjectionEntry[] = selectedRoots.map((r) => ({

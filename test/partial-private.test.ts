@@ -113,6 +113,17 @@ it("copies only built packages and their dependents, and links the rest to the s
   }
 });
 
+it("describes a fully copied graph without claiming shared links remain", async () => {
+  await writeFile(
+    path.join(project, "package.json"),
+    JSON.stringify({ dependencies: { app: "1.0.0" } }),
+  );
+  const result = await approveAndBuild();
+  expect(result.warnings).toContain(
+    "Using private copies of all 3 packages for builds, patches, or mutable packages; builds run in their copies.",
+  );
+});
+
 it("removes superseded private generations but keeps one a session still leases", async () => {
   await approveAndBuild();
   const [first] = await generations();
