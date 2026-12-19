@@ -150,14 +150,16 @@ policy. Interactive selections are written to the checked-in
 can reuse the review alongside the lockfile. Manual `zyrk approve-builds
 <package>` approvals are recorded there too. Mandatory user denies override
 project approvals. Approved scripts run with your account's permissions;
-permission is not a sandbox. Packages that need
-writes use a complete private dependency generation under `.zyrk-local/`, with
-independent writable files and dependency links confined to that generation.
+permission is not a sandbox. A package that needs writes gets a private copy
+under `.zyrk-local/`, together with its dependencies (a build may write into
+them) and the packages that depend on it (their links must reach the copy).
+Every other package stays linked to the shared store. Each install removes the
+private copies it replaced, except ones a running `zyrk run` session uses.
 Build failure keeps the previous project graph active. `--ignore-scripts`
 explicitly publishes an **intentionally unbuilt** installation. Root install
 hooks never run automatically. A project can request runtime writable packages
-with `"zyrk": { "mutablePackages": ["package-name"] }`; this also uses a complete
-private graph.
+with `"zyrk": { "mutablePackages": ["package-name"] }`; those packages and the
+packages that depend on them get private copies the same way.
 
 `zyrk-workspace.json` is portable review state, not a machine-specific store
 manifest. It records each approved package name, version, and exact source ID;
