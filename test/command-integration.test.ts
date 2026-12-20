@@ -209,6 +209,11 @@ it("approves reviewed build candidates and rebuilds at a new private path", asyn
     first,
   );
 });
+it("rejects combining approve-builds --all with extra arguments", async () => {
+  const res = await json("approve-builds", "--all", "built");
+  expect(res.code).toBe(2);
+  expect(res.result.code).toBe("ZYRK_USAGE");
+});
 it("commits and applies a portable patch without changing shared package files", async () => {
   expect((await cli("install")).code).toBe(0);
   const original = await realpath(

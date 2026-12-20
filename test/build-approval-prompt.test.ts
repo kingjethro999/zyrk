@@ -263,6 +263,23 @@ describe("promptInteractive", () => {
 
     expect(result).toEqual(["src1_9a123f456789abcdef0123456789abcdef012345"]);
   });
+
+  it("accounts for wrapped terminal rows when redrawing narrow terminals", async () => {
+    const input = new MockInput();
+    const output = Object.assign(new MockOutput(), { columns: 40 });
+    const promise = promptInteractive(sampleBuilds, input, output, {
+      NO_COLOR: "1",
+    });
+
+    input.pressKey("\u001b[B", { name: "down" });
+    input.pressKey("s");
+    await promise;
+
+    const match = /\u001b\[(\d+)A\r\u001b\[0J/.exec(output.buffer);
+    expect(match).not.toBeNull();
+    // Narrow 40-column width wraps lines beyond the raw newline count.
+    expect(Number(match![1])).toBeGreaterThan(13);
+  });
 });
 
 describe("promptForBuildApproval dispatcher", () => {

@@ -14,6 +14,7 @@ import {
   candidates,
   candidateDigest,
   approveCandidate,
+  assertApproved,
   reviewBuildCandidates,
   dependencyClosure,
   materializePrivate,
@@ -64,7 +65,12 @@ import {
   type ProjectionEntry,
 } from "../project/projection.ts";
 import { acquireLock } from "../util/locks.ts";
-import { isErrno, pathExists, writeFileAtomic } from "../util/fsx.ts";
+import {
+  isErrno,
+  pathExists,
+  rmrfNoFollow,
+  writeFileAtomic,
+} from "../util/fsx.ts";
 import { sha512Hex } from "../util/hash.ts";
 import { canonicalJson } from "../util/json.ts";
 import { lockedGraph, packageName, cleanUrl, lockMismatch } from "./lock.ts";
@@ -329,6 +335,9 @@ export async function installProject(
   let txn: Transaction | undefined;
   let barrier: Awaited<ReturnType<typeof acquireLock>> | undefined;
   let registration: Awaited<ReturnType<typeof registerGeneration>> | undefined;
+  let privateGraph = false;
+  let activated = false;
+  let generationDir: string | undefined;
   try {
     await recoverProjection(project);
     const { doc: manifest, text: originalManifest } =
@@ -869,7 +878,12 @@ export async function installProject(
     });
     let realized = sharedRealized;
     const generationId = `gen1_${randomId("", 12)}`;
-    let privateGraph = false;
+    generationDir = path.join(
+      project,
+      ".zyrk-local",
+      "generations",
+      generationId,
+    );
     // Packages that must be writable; only they and their ancestors leave
     // the shared store.
     const writable = new Set<string>();
@@ -890,7 +904,6 @@ export async function installProject(
             phase: "building",
             completed: p.completed,
             total: p.total,
-            package: { ...p.package, status: "building" },
           }),
       });
       privateGraph = true;
@@ -945,6 +958,7 @@ export async function installProject(
           env: options.env ?? process.env,
           policy: scriptPolicy(manifest),
           portable: true,
+          lockHeld: true,
         });
       const buildReviews = await reviewBuildCandidates({
         project,
@@ -953,6 +967,7 @@ export async function installProject(
         builds,
         policy: scriptPolicy(manifest),
       });
+      if (privateGraph) await rmrfNoFollow(generationDir).catch(() => {});
       return {
         readiness: "build-review",
         packages: activeNodes.length,
@@ -972,6 +987,9 @@ export async function installProject(
         builds,
         policy: scriptPolicy(manifest),
       };
+      if (options.rebuild) {
+        await assertApproved(approvalOptions);
+      }
       let reviews = await reviewBuildCandidates(approvalOptions);
       approvedBuilds = reviews.filter(
         (review) => review.decision === "approved",
@@ -995,6 +1013,7 @@ export async function installProject(
             env: options.env ?? process.env,
             policy: scriptPolicy(manifest),
             portable: true,
+            lockHeld: true,
           });
           reviews = await reviewBuildCandidates(approvalOptions);
           approvedBuilds = reviews.filter(
@@ -1089,7 +1108,7 @@ export async function installProject(
     >;
     for (const r of selectedRoots) {
       const node = byKey.get(r.target)!;
-      const dir = realized.packageDirByKey.get(r.target)!;
+      const dir = await realpath(realized.packageDirByKey.get(r.target)!);
       for (const [name, target] of Object.entries(node.bin)) {
         if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name))
           throw error(
@@ -1099,7 +1118,8 @@ export async function installProject(
         const script = path.resolve(dir, target);
         const actual = await realpath(script).catch(() => "");
         if (
-          !actual.startsWith(`${dir}${path.sep}`) ||
+          !actual ||
+          (actual !== dir && !actual.startsWith(`${dir}${path.sep}`)) ||
           !(await lstat(actual)).isFile()
         )
           throw error(
@@ -1195,6 +1215,7 @@ export async function installProject(
       },
     });
     registration.activate();
+    activated = true;
     await txn.setState("committed");
     // Still under the liveness barrier: no session can lease a superseded
     // generation now, because leases require the active one.
@@ -1225,12 +1246,14 @@ export async function installProject(
     return {
       readiness,
       packages: activeNodes.length,
-      reused: realized.reused.length,
+      reused: sharedRealized.reused.length,
       warnings,
       generationId: published.generationId,
     };
   } catch (cause) {
-    await recoverProjection(project);
+    if (privateGraph && !activated && generationDir)
+      await rmrfNoFollow(generationDir).catch(() => {});
+    await recoverProjection(project).catch(() => {});
     throw cause;
   } finally {
     operation.close();

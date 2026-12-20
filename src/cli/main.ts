@@ -779,10 +779,17 @@ export async function runCli(options: RunCliOptions): Promise<number> {
           store: tools.store,
         });
       else if (command === "approve-builds") {
-        if (parsed.commandArgs.some((v) => v.startsWith("-") && v !== "--all"))
+        if (
+          parsed.commandArgs.some((v) => v.startsWith("-") && v !== "--all") ||
+          (parsed.commandArgs.includes("--all") &&
+            parsed.commandArgs.length !== 1)
+        )
           throw new ZyrkError(
             "ZYRK_USAGE",
-            "Unsupported build approval option.",
+            parsed.commandArgs.includes("--all") &&
+              parsed.commandArgs.length !== 1
+              ? "Cannot combine --all with package names or duplicate flags."
+              : "Unsupported build approval option.",
             {
               remedy:
                 "Use approve-builds to review; approve-builds <name...> or --all explicitly trusts reviewed source code.",

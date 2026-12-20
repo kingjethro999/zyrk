@@ -288,7 +288,7 @@ export async function runMaintenanceCommand(options: {
             version,
             severity: entry.severity as Severity,
             title: entry.title
-              .replace(/[\u0000-\u001f\u007f]/g, " ")
+              .replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
               .slice(0, 500),
             url: url.href,
           });

@@ -7,6 +7,7 @@ import { ZyrkError } from "../errors.ts";
 export type BuildApprovalStream = {
   write(chunk: string): unknown;
   isTTY?: boolean;
+  columns?: number;
 };
 
 export type BuildApprovalInput = NodeJS.ReadableStream & {
@@ -180,7 +181,13 @@ export async function promptInteractive(
         output.write(`\u001b[${renderedLines}A\r\u001b[0J`);
       }
       output.write(content);
-      renderedLines = content.split("\n").length - 1;
+      const cols = Math.max(1, output.columns ?? 80);
+      const lines = content.split("\n");
+      lines.pop();
+      renderedLines = lines.reduce((sum, line) => {
+        const visible = line.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").length;
+        return sum + Math.max(1, Math.ceil(visible / cols));
+      }, 0);
     };
 
     const finish = (result: string[] | Error) => {

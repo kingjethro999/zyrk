@@ -76,6 +76,8 @@ import {
   candidates,
   candidateDigest,
   approveCandidate,
+  assertApproved,
+  pruneSupersededGenerations,
   reviewBuildCandidates,
   buildPrivate,
 } from "./private.ts";
@@ -155,6 +157,8 @@ export async function installWorkspaceProject(
     txn: Transaction | undefined,
     registration: Awaited<ReturnType<typeof registerGeneration>> | undefined;
   const stagedCleanup: string[] = [];
+  let activated = false;
+  let base: string | undefined;
   try {
     await recoverWorkspaceProjection(root);
     const project = await discoverWorkspaces(root),
@@ -511,10 +515,15 @@ export async function installWorkspaceProject(
         );
     const generationId = `gen1_${randomId("", 12)}`,
       projectId = `project1_${sha512Hex(root).slice(0, 32)}`,
-      base = path.join(root, ".zyrk-local/generations", generationId),
       contexts = new Map<string, string>();
-    await realDirectory(path.dirname(base));
-    await realDirectory(base);
+    const generationBase = path.join(
+      root,
+      ".zyrk-local/generations",
+      generationId,
+    );
+    base = generationBase;
+    await realDirectory(path.dirname(generationBase));
+    await realDirectory(generationBase);
     const allocatedContexts = new Set<string>();
     const allocatePrivate = async (keys: Set<string>) => {
       for (const node of nodes)
@@ -523,7 +532,7 @@ export async function installWorkspaceProject(
           const context = privateKeys.has(node.key)
               ? workspaceContextId(activeGraph, node.key, projectId)
               : contextIdFor(sourceGraph, node.key),
-            dir = path.join(base, context),
+            dir = path.join(generationBase, context),
             pkg = path.join(dir, "node_modules", ...node.name.split("/"));
           contexts.set(node.key, context);
           realized.realizationDirByKey.set(node.key, dir);
@@ -653,6 +662,7 @@ export async function installWorkspaceProject(
           env: options.env ?? process.env,
           policy,
           portable: true,
+          lockHeld: true,
         });
       const buildReviews = await reviewBuildCandidates({
         project: root,
@@ -661,6 +671,7 @@ export async function installWorkspaceProject(
         builds,
         policy,
       });
+      await rmrfNoFollow(base).catch(() => {});
       return {
         readiness: "build-review",
         packages: nodes.length,
@@ -680,6 +691,9 @@ export async function installWorkspaceProject(
         builds,
         policy,
       };
+      if (options.rebuild) {
+        await assertApproved(approvalOptions);
+      }
       let reviews = await reviewBuildCandidates(approvalOptions);
       approvedBuilds = reviews.filter(
         (review) => review.decision === "approved",
@@ -703,6 +717,7 @@ export async function installWorkspaceProject(
             env: options.env ?? process.env,
             policy,
             portable: true,
+            lockHeld: true,
           });
           reviews = await reviewBuildCandidates(approvalOptions);
           approvedBuilds = reviews.filter(
@@ -772,10 +787,10 @@ export async function installWorkspaceProject(
         sha512Hex(importer.id).slice(0, 16),
       );
       await mkdir(holder, { recursive: true });
-      const bins: Record<string, string> = {};
+      const bins = Object.create(null) as Record<string, string>;
       for (const edge of node.edges) {
         const child = byKey.get(edge.target)!,
-          directory = realized.packageDirByKey.get(child.key)!;
+          directory = await realpath(realized.packageDirByKey.get(child.key)!);
         const bin =
           child.kind === "registry"
             ? child.bin
@@ -788,11 +803,18 @@ export async function installWorkspaceProject(
               ? bin
               : {};
         for (const [name, target] of Object.entries(entries)) {
-          if (typeof target !== "string")
-            throw lockMismatch("invalid workspace executable");
-          const actual = await realpath(path.resolve(directory, target));
           if (
-            !actual.startsWith(directory + path.sep) ||
+            !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name) ||
+            typeof target !== "string"
+          )
+            throw lockMismatch("invalid workspace executable");
+          const actual = await realpath(path.resolve(directory, target)).catch(
+            () => "",
+          );
+          if (
+            !actual ||
+            (actual !== directory &&
+              !actual.startsWith(directory + path.sep)) ||
             !(await lstat(actual)).isFile() ||
             (bins[name] && bins[name] !== actual)
           )
@@ -869,6 +891,23 @@ export async function installWorkspaceProject(
       manifestChanges,
     );
     registration.activate();
+    activated = true;
+    try {
+      const pruned = await pruneSupersededGenerations({
+        project: root,
+        projectId,
+        store: options.store,
+        keep: generationId,
+      });
+      if (pruned.retained > 0)
+        warnings.push(
+          `${pruned.retained} superseded private ${pruned.retained === 1 ? "generation is" : "generations are"} kept while a running zyrk session uses ${pruned.retained === 1 ? "it" : "them"}; the next install removes ${pruned.retained === 1 ? "it" : "them"}.`,
+        );
+    } catch {
+      warnings.push(
+        "Superseded private generations could not be removed; the next install retries.",
+      );
+    }
     // Report only each importer's direct registry dependencies as linked;
     // transitive and local workspace packages stay internal.
     reportLinked(
@@ -893,7 +932,8 @@ export async function installWorkspaceProject(
       generationId,
     };
   } catch (cause) {
-    await recoverWorkspaceProjection(root);
+    if (!activated && base) await rmrfNoFollow(base).catch(() => {});
+    await recoverWorkspaceProjection(root).catch(() => {});
     throw cause;
   } finally {
     for (const staged of stagedCleanup) await rmrfNoFollow(staged);

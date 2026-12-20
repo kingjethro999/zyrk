@@ -18,6 +18,7 @@ import {
   materializePrivate,
   candidates,
   buildPrivate,
+  scrubBuildEnv,
 } from "../src/install/private.ts";
 import { installProject } from "../src/install/run.ts";
 import { resolveRequirements } from "../src/resolve/resolver.ts";
@@ -214,4 +215,93 @@ it("mandatory denials prevent approval metadata publication", async () => {
   expect(
     await pathExists(path.join(project, ".zyrk-local/approvals.json")),
   ).toBe(false);
+});
+
+it("scrubs ambient credentials from build environments and keeps log paths relative", async () => {
+  const scrubbed = scrubBuildEnv({
+    PATH: "/usr/bin",
+    HOME: "/home/dev",
+    CC: "cc",
+    LC_ALL: "C",
+    NODE_GYP_FORCE_PYTHON: "/usr/bin/python3",
+    NPM_TOKEN: "secret-npm",
+    GITHUB_TOKEN: "secret-gh",
+    AWS_SECRET_ACCESS_KEY: "secret-aws",
+    npm_config__authToken: "secret-npmrc",
+    CUSTOM_API_KEY: "secret-custom",
+  });
+  expect(scrubbed).toEqual({
+    PATH: "/usr/bin",
+    HOME: "/home/dev",
+    CC: "cc",
+    LC_ALL: "C",
+    NODE_GYP_FORCE_PYTHON: "/usr/bin/python3",
+  });
+
+  const pkgDir = path.join(project, "pkg-env-test");
+  const genDir = path.join(project, ".zyrk-local/generations/gen1_envtest");
+  await mkdir(pkgDir, { recursive: true });
+  await mkdir(genDir, { recursive: true });
+  const realized = {
+    realizationDirByKey: new Map([["envpkg@1.0.0", genDir]]),
+    packageDirByKey: new Map([["envpkg@1.0.0", pkgDir]]),
+    created: [],
+    reused: [],
+  };
+  const nodes = [
+    {
+      key: "envpkg@1.0.0",
+      name: "envpkg",
+      version: "1.0.0",
+      sourceId: "src1_" + "a".repeat(40),
+      integrity: "sha512-" + "A".repeat(86) + "==",
+      origin: "https://registry.example.test",
+      tarballUrl: "https://registry.example.test/envpkg/-/envpkg-1.0.0.tgz",
+      bin: {},
+      edges: [],
+      peerBindings: [],
+      platform: {},
+    },
+  ];
+  await expect(
+    buildPrivate({
+      project,
+      generationId: "gen1_envtest",
+      nodes,
+      builds: [
+        {
+          key: "envpkg@1.0.0",
+          name: "envpkg",
+          version: "1.0.0",
+          sourceId: "src1_" + "a".repeat(40),
+          stages: [
+            {
+              name: "install",
+              command:
+                'test -z "$GITHUB_TOKEN" && test -z "$AWS_SECRET_ACCESS_KEY" && exit 1',
+            },
+          ],
+        },
+      ],
+      realized,
+      env: {
+        ...process.env,
+        GITHUB_TOKEN: "ghp_secret",
+        AWS_SECRET_ACCESS_KEY: "aws_secret",
+      },
+    }),
+  ).rejects.toSatisfy((error: unknown) => {
+    const err = error as {
+      code?: string;
+      detail?: { logPath?: string };
+      remedy?: string;
+    };
+    return (
+      err.code === "ZYRK_BUILD_FAILED" &&
+      typeof err.detail?.logPath === "string" &&
+      !path.isAbsolute(err.detail.logPath) &&
+      err.detail.logPath.startsWith(".zyrk-local/") &&
+      !err.remedy?.includes(project)
+    );
+  });
 });

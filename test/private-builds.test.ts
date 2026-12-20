@@ -168,6 +168,12 @@ it("build writes remain private and a rebuild uses a new stable generation", asy
     (await stat(path.join(project, "node_modules/host/index.js"))).ino,
   );
 });
+it("rejects rebuild when a build candidate has not been approved", async () => {
+  await install();
+  await expect(install({ frozen: true, rebuild: true })).rejects.toMatchObject({
+    code: "ZYRK_SCRIPT_BLOCKED",
+  });
+});
 it("failed approved builds leave the prior projection and lock selected", async () => {
   await manifest({ dependencies: { host: "1.0.0" } });
   await install();

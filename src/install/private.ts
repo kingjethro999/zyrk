@@ -4,6 +4,7 @@ import {
   mkdir,
   copyFile,
   chmod,
+  open,
   symlink,
   lstat,
   readdir,
@@ -167,39 +168,60 @@ export async function approveCandidate(options: {
   env?: NodeJS.ProcessEnv;
   policy?: unknown;
   portable?: boolean;
+  lockHeld?: boolean;
 }): Promise<void> {
-  const user = await readUserPolicy(options.env ?? process.env);
-  const portablePolicy = await readPortableApprovals(options.project);
-  const selected = new Set(options.selected);
-  const all = selected.has("*");
-  for (const name of selected)
-    if (
-      name !== "*" &&
-      !options.builds.some((b) => b.name === name || b.sourceId === name)
-    )
-      fail("An approval selector does not match a reviewed build candidate.");
-  const selectedBuilds = options.builds.filter(
-    (build) => all || selected.has(build.name) || selected.has(build.sourceId),
-  );
-  const deniedSelections = selectedBuilds.filter(
-    (build) =>
-      denied(user.scripts, build) ||
-      denied(options.policy, build) ||
-      portablePolicy.deniedBuilds.includes(build.sourceId),
-  );
-  for (const build of deniedSelections)
-    fail(`Build of ${build.name}@${build.version} is denied by policy.`);
-  await writeFileAtomic(
-    path.join(options.project, ".zyrk-local", "approvals.json"),
-    JSON.stringify({
-      schemaVersion: 1,
-      candidate: options.digest,
-      sources: selectedBuilds.map((build) => build.sourceId).sort(),
-    }),
-    { mode: 0o600 },
-  );
-  if (options.portable) {
-    await writePortableApprovals(options.project, selectedBuilds);
+  const project = await realpath(options.project);
+  const control = path.join(project, ".zyrk-local");
+  try {
+    await mkdir(control, { mode: 0o700 });
+  } catch (cause) {
+    if (!isErrno(cause, "EEXIST")) throw cause;
+  }
+  const controlStat = await lstat(control);
+  if (!controlStat.isDirectory() || controlStat.isSymbolicLink())
+    fail("Project approval control directory must be a real directory.");
+  const held = options.lockHeld
+    ? undefined
+    : await acquireLock(path.join(control, "project.lock"), {
+        name: "build approval",
+      });
+  try {
+    const user = await readUserPolicy(options.env ?? process.env);
+    const portablePolicy = await readPortableApprovals(project);
+    const selected = new Set(options.selected);
+    const all = selected.has("*");
+    for (const name of selected)
+      if (
+        name !== "*" &&
+        !options.builds.some((b) => b.name === name || b.sourceId === name)
+      )
+        fail("An approval selector does not match a reviewed build candidate.");
+    const selectedBuilds = options.builds.filter(
+      (build) =>
+        all || selected.has(build.name) || selected.has(build.sourceId),
+    );
+    const deniedSelections = selectedBuilds.filter(
+      (build) =>
+        denied(user.scripts, build) ||
+        denied(options.policy, build) ||
+        portablePolicy.deniedBuilds.includes(build.sourceId),
+    );
+    for (const build of deniedSelections)
+      fail(`Build of ${build.name}@${build.version} is denied by policy.`);
+    await writeFileAtomic(
+      path.join(control, "approvals.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        candidate: options.digest,
+        sources: selectedBuilds.map((build) => build.sourceId).sort(),
+      }),
+      { mode: 0o600 },
+    );
+    if (options.portable) {
+      await writePortableApprovals(project, selectedBuilds);
+    }
+  } finally {
+    await held?.release();
   }
 }
 
@@ -728,6 +750,78 @@ export async function pruneSupersededGenerations(options: {
 function quote(v: string): string {
   return "'" + v.replaceAll("'", "'\\''") + "'";
 }
+
+const SAFE_BUILD_ENV_EXACT = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "SHELL",
+  "LANG",
+  "TERM",
+  "COLORTERM",
+  "NO_COLOR",
+  "FORCE_COLOR",
+  "CC",
+  "CXX",
+  "AR",
+  "RANLIB",
+  "MAKE",
+  "CFLAGS",
+  "CXXFLAGS",
+  "LDFLAGS",
+  "INIT_CWD",
+  "CI",
+  "NODE_ENV",
+]);
+const SAFE_BUILD_ENV_PREFIXES = [
+  "LC_",
+  "NODE_GYP_",
+  "PYTHON",
+  "npm_package_",
+  "npm_lifecycle_",
+];
+const SECRET_BUILD_ENV_EXACT = new Set([
+  "NPM_TOKEN",
+  "NODE_AUTH_TOKEN",
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "GITLAB_TOKEN",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+]);
+const SECRET_BUILD_ENV_NAME_RE =
+  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|AUTH)$/i;
+
+export function scrubBuildEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (
+      SECRET_BUILD_ENV_EXACT.has(upper) ||
+      upper.startsWith("AWS_") ||
+      upper.startsWith("STRIPE_") ||
+      key.toLowerCase().startsWith("npm_config__auth") ||
+      SECRET_BUILD_ENV_NAME_RE.test(upper)
+    ) {
+      continue;
+    }
+    if (
+      SAFE_BUILD_ENV_EXACT.has(key) ||
+      SAFE_BUILD_ENV_EXACT.has(upper) ||
+      SAFE_BUILD_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))
+    ) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 export type BuildProgressEvent = {
   package: { name: string; version: string };
   stage: string;
@@ -780,18 +874,52 @@ export async function buildPrivate(options: {
     await mkdir(bindir, { recursive: true });
     for (const edge of byKey.get(build.key)?.edges ?? []) {
       const child = byKey.get(edge.target)!;
-      const root = options.realized.packageDirByKey.get(child.key)!;
+      const root = await realpath(
+        options.realized.packageDirByKey.get(child.key)!,
+      );
       for (const [name, target] of Object.entries(child.bin)) {
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
           fail("A dependency has an unsafe executable name.");
-        const file = await realpath(path.resolve(root, target));
-        if (!file.startsWith(root + path.sep))
+        const file = await realpath(path.resolve(root, target)).catch(() => "");
+        if (!file || (file !== root && !file.startsWith(root + path.sep)))
           fail("A dependency binary escapes the private graph.");
-        await writeFileAtomic(
-          path.join(bindir, name),
-          `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(file)} "$@"\n`,
-          { mode: 0o755 },
-        );
+        const handle = await open(file, "r");
+        const prefix = Buffer.alloc(256);
+        let count: number;
+        let targetStat;
+        try {
+          targetStat = await handle.stat();
+          if (!targetStat.isFile())
+            fail("A dependency binary target is not a regular file.");
+          count = (await handle.read(prefix, 0, prefix.length, 0)).bytesRead;
+        } finally {
+          await handle.close();
+        }
+        const firstLine =
+          prefix.subarray(0, count).toString("utf8").split("\n")[0] ?? "";
+        const isNode = firstLine.startsWith("#!")
+          ? /^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?)?(?:[^\s]*\/)?node(?:\s|$)/.test(
+              firstLine,
+            )
+          : /\.(?:[cm]?js|ts)$/.test(file);
+        const dest = path.join(bindir, name);
+        if (
+          (targetStat.mode & 0o111) !== 0 &&
+          (!isNode || firstLine.startsWith("#!"))
+        ) {
+          await unlink(dest).catch((cause) => {
+            if (!isErrno(cause, "ENOENT")) throw cause;
+          });
+          await symlink(file, dest);
+        } else {
+          if (!isNode)
+            fail("Non-executable dependency bin has no Node entry point.");
+          await writeFileAtomic(
+            dest,
+            `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(file)} "$@"\n`,
+            { mode: 0o755 },
+          );
+        }
       }
     }
     for (const stage of build.stages) {
@@ -803,9 +931,10 @@ export async function buildPrivate(options: {
         total,
       });
       const start = Date.now();
+      const baseEnv = scrubBuildEnv(options.env);
       const env = {
-        ...options.env,
-        PATH: bindir + path.delimiter + (options.env.PATH ?? ""),
+        ...baseEnv,
+        PATH: bindir + path.delimiter + (baseEnv.PATH ?? ""),
         INIT_CWD: options.project,
         npm_lifecycle_event: stage.name,
         npm_lifecycle_script: stage.command,
@@ -819,13 +948,13 @@ export async function buildPrivate(options: {
         capture: true,
       });
       const logFile = `${sha512Hex(build.key + stage.name).slice(0, 24)}.log`;
-      const logPath = path.join(
-        options.project,
+      const relativeLogPath = path.join(
         ".zyrk-local",
         "generations",
         options.generationId,
         logFile,
       );
+      const logPath = path.join(options.project, relativeLogPath);
       await writeFileAtomic(
         logPath,
         redactSecrets(outcome.stdout + outcome.stderr),
@@ -844,8 +973,8 @@ export async function buildPrivate(options: {
               : ""
           }`,
           {
-            remedy: `Inspect full build log at ${logPath} and fix the required toolchain or dependency before retrying. The previous generation remains selected.`,
-            detail: { exitCode: outcome.exitCode, logPath },
+            remedy: `Inspect full build log at ${relativeLogPath} and fix the required toolchain or dependency before retrying. The previous generation remains selected.`,
+            detail: { exitCode: outcome.exitCode, logPath: relativeLogPath },
           },
         );
       }
