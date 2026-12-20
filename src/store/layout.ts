@@ -125,7 +125,11 @@ export class Store {
     const markerPath = paths.formatFile;
     if (!(await pathExists(markerPath))) {
       if (options.create === true) {
-        await Store.initialize(root, options.allowUnsafePermissions === true);
+        await Store.initialize(
+          root,
+          options.allowUnsafePermissions === true,
+          exists,
+        );
       } else {
         return new Store(root, undefined);
       }
@@ -155,6 +159,7 @@ export class Store {
   private static async initialize(
     root: string,
     allowUnsafePermissions: boolean,
+    safetyChecked = false,
   ): Promise<void> {
     if (!(await pathExists(root))) {
       await ensureDirWithMode(root, 0o700);
@@ -163,7 +168,9 @@ export class Store {
     // changing the permissions of a directory the user pointed at (a home
     // directory, a shared mount) is worse than refusing with a diagnostic
     // (SPEC 7.2).
-    await Store.checkSafety(root, allowUnsafePermissions);
+    if (!safetyChecked) {
+      await Store.checkSafety(root, allowUnsafePermissions);
+    }
 
     const paths = storePaths(root);
     for (const dir of [
@@ -240,6 +247,13 @@ export class Store {
     if (allowUnsafePermissions) return;
 
     const uid = process.getuid?.();
+    if (uid !== undefined && stat.uid === 0 && uid !== 0) {
+      throw new ZyrkError("ZYRK_STORE_UNSAFE", `store is root-owned: ${root}`, {
+        detail: { storeRoot: root, ownerUid: stat.uid },
+        remedy:
+          "create a fresh store under your account instead of reusing a root-owned one",
+      });
+    }
     if (uid !== undefined && stat.uid !== uid) {
       throw new ZyrkError(
         "ZYRK_STORE_UNSAFE",
@@ -247,16 +261,9 @@ export class Store {
         {
           detail: { storeRoot: root, ownerUid: stat.uid, runningUid: uid },
           remedy:
-            "if this store was created by root, move it under your own account or point ZYRK_STORE_DIR at a user-owned location; zyrk never rewrites ownership recursively",
+            "move the store under your own account or point ZYRK_STORE_DIR at a user-owned location; zyrk never rewrites ownership recursively",
         },
       );
-    }
-    if (uid !== undefined && stat.uid === 0 && uid !== 0) {
-      throw new ZyrkError("ZYRK_STORE_UNSAFE", `store is root-owned: ${root}`, {
-        detail: { storeRoot: root, ownerUid: stat.uid },
-        remedy:
-          "create a fresh store under your account instead of reusing a root-owned one",
-      });
     }
 
     const mode = stat.mode & 0o777;
@@ -277,6 +284,8 @@ export class Store {
     // directories are created on demand with 0700; existing ones are never
     // silently repaired.
     const paths = storePaths(resolved);
+    let objectsOwnerOnly = false;
+    let metadataOwnerOnly = false;
     for (const dir of [
       paths.objectsDir,
       paths.sourcesDir,
@@ -290,7 +299,84 @@ export class Store {
       paths.trashDir,
       paths.pinsDir,
     ]) {
-      await Store.checkManagedDir(dir, uid, allowUnsafePermissions);
+      const mode = await Store.checkManagedDir(
+        dir,
+        uid,
+        allowUnsafePermissions,
+      );
+      if (
+        dir === paths.objectsDir &&
+        mode !== undefined &&
+        (mode & 0o077) === 0
+      )
+        objectsOwnerOnly = true;
+      if (
+        dir === paths.metadataDir &&
+        mode !== undefined &&
+        (mode & 0o077) === 0
+      )
+        metadataOwnerOnly = true;
+    }
+    await Store.checkManagedDir(
+      path.join(paths.objectsDir, "sha512"),
+      uid,
+      allowUnsafePermissions,
+      !objectsOwnerOnly,
+    );
+    await Store.checkManagedFile(paths.formatFile, uid, allowUnsafePermissions);
+    await Store.checkManagedFile(
+      paths.dbFile,
+      uid,
+      allowUnsafePermissions,
+      !metadataOwnerOnly,
+    );
+  }
+
+  private static async checkManagedFile(
+    file: string,
+    uid: number | undefined,
+    allowUnsafePermissions: boolean,
+    requireNoGroupWorldWrite = true,
+  ): Promise<void> {
+    let stat;
+    try {
+      stat = await fs.lstat(file);
+    } catch (error) {
+      if (isErrno(error, "ENOENT")) return;
+      throw error;
+    }
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new ZyrkError(
+        "ZYRK_STORE_UNSAFE",
+        `store metadata path is not a regular file: ${file}`,
+        {
+          detail: { file },
+          remedy:
+            "remove the unexpected symlink or directory and let zyrk recreate the store metadata file",
+        },
+      );
+    }
+    if (allowUnsafePermissions) return;
+    if (uid !== undefined && stat.uid !== uid) {
+      throw new ZyrkError(
+        "ZYRK_STORE_UNSAFE",
+        `store metadata file is owned by another user: ${file}`,
+        {
+          detail: { file, ownerUid: stat.uid, runningUid: uid },
+          remedy: "use a store owned by your account",
+        },
+      );
+    }
+    if (requireNoGroupWorldWrite && (stat.mode & 0o777 & 0o022) !== 0) {
+      throw new ZyrkError(
+        "ZYRK_STORE_UNSAFE",
+        `store metadata file is group- or world-writable: ${file}`,
+        {
+          detail: { file, mode: (stat.mode & 0o777).toString(8) },
+          remedy:
+            "chmod go-w the store metadata file so other accounts cannot alter it",
+        },
+      );
     }
   }
 
@@ -298,12 +384,13 @@ export class Store {
     dir: string,
     uid: number | undefined,
     allowUnsafePermissions: boolean,
-  ): Promise<void> {
+    requireNoGroupWorldWrite = true,
+  ): Promise<number | undefined> {
     let stat;
     try {
       stat = await fs.lstat(dir);
     } catch (error) {
-      if (isErrno(error, "ENOENT")) return;
+      if (isErrno(error, "ENOENT")) return undefined;
       throw error;
     }
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
@@ -317,7 +404,7 @@ export class Store {
         },
       );
     }
-    if (allowUnsafePermissions) return;
+    if (allowUnsafePermissions) return stat.mode & 0o777;
     if (uid !== undefined && stat.uid !== uid) {
       throw new ZyrkError(
         "ZYRK_STORE_UNSAFE",
@@ -329,16 +416,18 @@ export class Store {
         },
       );
     }
-    if ((stat.mode & 0o777 & 0o022) !== 0) {
+    const mode = stat.mode & 0o777;
+    if (requireNoGroupWorldWrite && (mode & 0o022) !== 0) {
       throw new ZyrkError(
         "ZYRK_STORE_UNSAFE",
-        `store directory is group- or world-writable (mode ${(stat.mode & 0o777).toString(8)}): ${dir}`,
+        `store directory is group- or world-writable (mode ${mode.toString(8)}): ${dir}`,
         {
-          detail: { storeDir: dir, mode: (stat.mode & 0o777).toString(8) },
+          detail: { storeDir: dir, mode: mode.toString(8) },
           remedy: `chmod go-w '${dir}' so other accounts cannot modify shared package content`,
         },
       );
     }
+    return mode;
   }
 }
 
@@ -391,17 +480,29 @@ async function readStoreFormatMarker(
 }
 
 function validateStoreFormatMarker(
-  marker: StoreFormatMarker,
+  marker: unknown,
   markerPath: string,
-): void {
-  if (marker.storeFormatVersion !== STORE_FORMAT_VERSION) {
+): asserts marker is StoreFormatMarker {
+  if (typeof marker !== "object" || marker === null || Array.isArray(marker)) {
+    throw new ZyrkError(
+      "ZYRK_STORE_CORRUPT",
+      `store format marker is not an object: ${markerPath}`,
+      {
+        detail: { formatFile: markerPath },
+        remedy:
+          "inspect the marker file; if it is damaged, remove it and re-run an install to reinitialize format metadata",
+      },
+    );
+  }
+  const m = marker as Record<string, unknown>;
+  if (m.storeFormatVersion !== STORE_FORMAT_VERSION) {
     throw new ZyrkError(
       "ZYRK_STORE_FORMAT_UNSUPPORTED",
-      `store format ${marker.storeFormatVersion} is not supported by this zyrk (expects ${STORE_FORMAT_VERSION})`,
+      `store format ${String(m.storeFormatVersion)} is not supported by this zyrk (expects ${STORE_FORMAT_VERSION})`,
       {
         detail: {
           formatFile: markerPath,
-          storeFormatVersion: marker.storeFormatVersion,
+          storeFormatVersion: m.storeFormatVersion,
           supported: STORE_FORMAT_VERSION,
         },
         remedy:
@@ -409,21 +510,51 @@ function validateStoreFormatMarker(
       },
     );
   }
-  if (marker.objectKeyScheme !== OBJECT_KEY_SCHEME) {
+  if (m.objectKeyScheme !== OBJECT_KEY_SCHEME) {
     throw new ZyrkError(
       "ZYRK_STORE_FORMAT_UNSUPPORTED",
-      `object key scheme ${marker.objectKeyScheme} is not supported`,
+      `object key scheme ${String(m.objectKeyScheme)} is not supported`,
       {
         detail: {
           formatFile: markerPath,
-          objectKeyScheme: marker.objectKeyScheme,
+          objectKeyScheme: m.objectKeyScheme,
         },
         remedy:
           "use a CLI that understands this store, or initialize a fresh store",
       },
     );
   }
-  if (marker.extractionPolicyVersion !== EXTRACTION_POLICY_VERSION) {
+  if (m.sourceManifestSchemaVersion !== SOURCE_MANIFEST_SCHEMA_VERSION) {
+    throw new ZyrkError(
+      "ZYRK_STORE_FORMAT_UNSUPPORTED",
+      `source manifest schema ${String(m.sourceManifestSchemaVersion)} is not supported by this zyrk (expects ${SOURCE_MANIFEST_SCHEMA_VERSION})`,
+      {
+        detail: {
+          formatFile: markerPath,
+          sourceManifestSchemaVersion: m.sourceManifestSchemaVersion,
+          supported: SOURCE_MANIFEST_SCHEMA_VERSION,
+        },
+        remedy:
+          "use a CLI matching this store format, or initialize a fresh store at a new location",
+      },
+    );
+  }
+  if (m.contextCanonicalizationVersion !== CONTEXT_CANONICALIZATION_VERSION) {
+    throw new ZyrkError(
+      "ZYRK_STORE_FORMAT_UNSUPPORTED",
+      `context canonicalization version ${String(m.contextCanonicalizationVersion)} is not supported by this zyrk (expects ${CONTEXT_CANONICALIZATION_VERSION})`,
+      {
+        detail: {
+          formatFile: markerPath,
+          contextCanonicalizationVersion: m.contextCanonicalizationVersion,
+          supported: CONTEXT_CANONICALIZATION_VERSION,
+        },
+        remedy:
+          "use a CLI matching this store format, or initialize a fresh store at a new location",
+      },
+    );
+  }
+  if (m.extractionPolicyVersion !== EXTRACTION_POLICY_VERSION) {
     // Extraction-rule changes are part of source identity (SPEC 8.1/13.4):
     // existing manifests stay readable, but new fetches mint new identities.
     // This is an informational condition, not an error.

@@ -105,4 +105,58 @@ describe("store boundary validation (S02)", () => {
     const reopened = await Store.open({ root: storeRoot });
     expect(reopened.initialized).toBe(true);
   });
+
+  it("rejects a null or unsupported format marker cleanly", async () => {
+    const storeRoot = path.join(root, "store");
+    await Store.open({ root: storeRoot, create: true });
+    const formatFile = path.join(storeRoot, "format.json");
+    await writeFile(formatFile, "null\n", { mode: 0o644 });
+    await expect(Store.open({ root: storeRoot })).rejects.toMatchObject({
+      code: "ZYRK_STORE_CORRUPT",
+    });
+    await writeFile(
+      formatFile,
+      JSON.stringify({
+        storeFormatVersion: 1,
+        objectKeyScheme: "zyrk-obj1",
+        sourceManifestSchemaVersion: 99,
+        extractionPolicyVersion: 1,
+        contextCanonicalizationVersion: 1,
+      }),
+      { mode: 0o644 },
+    );
+    await expect(Store.open({ root: storeRoot })).rejects.toMatchObject({
+      code: "ZYRK_STORE_FORMAT_UNSUPPORTED",
+    });
+  });
+
+  it("rejects a symlinked format.json without following it", async () => {
+    const storeRoot = path.join(root, "store");
+    await Store.open({ root: storeRoot, create: true });
+    const formatFile = path.join(storeRoot, "format.json");
+    const outside = path.join(root, "outside-format.json");
+    await writeFile(outside, "{}");
+    await rmrfNoFollow(formatFile);
+    await symlink(outside, formatFile);
+    await expect(Store.open({ root: storeRoot })).rejects.toMatchObject({
+      code: "ZYRK_STORE_UNSAFE",
+    });
+  });
+
+  it("allows legacy 0775 objects/sha512 inside 0700 objects/ but rejects it inside 0755 objects/", async () => {
+    const storeRoot = path.join(root, "store");
+    await Store.open({ root: storeRoot, create: true });
+    const objectsDir = path.join(storeRoot, "objects");
+    const sha512Dir = path.join(objectsDir, "sha512");
+    await mkdir(sha512Dir, { recursive: true });
+    await chmod(sha512Dir, 0o775);
+    await chmod(objectsDir, 0o700);
+    await expect(Store.open({ root: storeRoot })).resolves.toMatchObject({
+      initialized: true,
+    });
+    await chmod(objectsDir, 0o755);
+    await expect(Store.open({ root: storeRoot })).rejects.toMatchObject({
+      code: "ZYRK_STORE_UNSAFE",
+    });
+  });
 });

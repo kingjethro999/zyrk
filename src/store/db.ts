@@ -1,5 +1,7 @@
+import { chmodSync, lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { ZyrkError } from "../errors.ts";
+import { isErrno } from "../util/fsx.ts";
 import type { ModeClass } from "../util/hash.ts";
 
 /**
@@ -17,12 +19,38 @@ export const SCHEMA_VERSION = 1;
 export type StoreDb = DatabaseSync;
 
 export function openStoreDb(dbFile: string): StoreDb {
-  const db = new DatabaseSync(dbFile);
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA synchronous = FULL");
-  db.exec("PRAGMA foreign_keys = ON");
-  db.exec("PRAGMA busy_timeout = 10000");
+  let existed = false;
   try {
+    const stat = lstatSync(dbFile);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new ZyrkError(
+        "ZYRK_STORE_UNSAFE",
+        "Store metadata database path is not a regular file.",
+        {
+          remedy:
+            "Remove the unexpected symlink or non-file at metadata/state.sqlite and retry.",
+        },
+      );
+    }
+    existed = true;
+  } catch (error) {
+    if (!isErrno(error, "ENOENT")) throw error;
+  }
+  const db = new DatabaseSync(dbFile);
+  try {
+    if (!existed && process.platform !== "win32") {
+      try {
+        chmodSync(dbFile, 0o600);
+      } catch {
+        // Best-effort hardening; metadata directory is already 0o700.
+      }
+    }
+    // Set busy_timeout BEFORE WAL so concurrent openers wait rather than
+    // failing immediately with SQLITE_BUSY.
+    db.exec("PRAGMA busy_timeout = 10000");
+    db.exec("PRAGMA journal_mode = WAL");
+    db.exec("PRAGMA synchronous = FULL");
+    db.exec("PRAGMA foreign_keys = ON");
     migrate(db);
   } catch (error) {
     // Never hand back (or leak) a connection to a schema this build cannot
@@ -56,6 +84,23 @@ export function migrate(db: StoreDb): void {
   if (version === 0) {
     db.exec("BEGIN IMMEDIATE");
     try {
+      // Re-check inside BEGIN IMMEDIATE so concurrent openers cannot race.
+      const current = userVersion(db);
+      if (current === SCHEMA_VERSION) {
+        db.exec("COMMIT");
+        return;
+      }
+      if (current > SCHEMA_VERSION) {
+        throw new ZyrkError(
+          "ZYRK_STORE_FORMAT_UNSUPPORTED",
+          `metadata schema ${current} is newer than this zyrk understands (${SCHEMA_VERSION})`,
+          {
+            detail: { schemaVersion: current, supported: SCHEMA_VERSION },
+            remedy:
+              "upgrade zyrk, or point ZYRK_STORE_DIR at a store created by this version",
+          },
+        );
+      }
       db.exec(SCHEMA_V1);
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       db.exec("COMMIT");

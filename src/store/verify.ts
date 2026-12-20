@@ -29,20 +29,20 @@
  * is a later milestone.
  */
 
-import { lstat, readdir, readlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readdir, readlink } from "node:fs/promises";
 import * as path from "node:path";
 import { ZyrkError } from "../errors.ts";
 import { isErrno } from "../util/fsx.ts";
-import { modeClassOf, sha512HexOfFile } from "../util/hash.ts";
+import { committedMode, Digest } from "../util/hash.ts";
 import { contextIdFor, type GraphDoc, type GraphNode } from "./graph.ts";
 import { Store } from "./layout.ts";
 import { readSourceManifest, type ManifestEntry } from "./manifests.ts";
 import {
   packageDirIn,
-  realizationDirFor,
   selectRealizationDirs,
   validRealizationDirectory,
-} from "./realize.ts";
+} from "./paths.ts";
 
 export type VerifyRealizationOptions = {
   store: Store;
@@ -132,6 +132,7 @@ class RealizationChecker {
         entries: top,
       });
     }
+    await this.checkRealDir(this.modulesDir, "node_modules directory");
     await this.checkRealDir(this.packageDir, "package directory");
     const manifest = await this.readManifest();
     for (const entry of manifest) this.manifestByPath.set(entry.path, entry);
@@ -172,6 +173,9 @@ class RealizationChecker {
     }
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
       throw this.corrupt(`${what} is not a real directory`, { dir });
+    }
+    if (process.platform !== "win32" && (stat.mode & 0o7222) !== 0) {
+      throw this.corrupt(`${what} has unsafe permissions`, { dir });
     }
   }
 
@@ -256,6 +260,11 @@ class RealizationChecker {
               path: entry.path,
             });
           }
+          if (process.platform !== "win32" && (stat.mode & 0o7222) !== 0) {
+            throw this.corrupt("manifest directory has unsafe permissions", {
+              path: entry.path,
+            });
+          }
           break;
         case "file": {
           if (!stat.isFile() || stat.isSymbolicLink()) {
@@ -263,24 +272,69 @@ class RealizationChecker {
               path: entry.path,
             });
           }
-          if (stat.size !== entry.size) {
-            throw this.corrupt("manifest file size changed", {
-              path: entry.path,
-              expected: entry.size,
-              found: stat.size,
-            });
+          let handle;
+          try {
+            handle = await open(
+              full,
+              constants.O_RDONLY | constants.O_NOFOLLOW,
+            );
+          } catch (error) {
+            if (isErrno(error, "ELOOP")) {
+              throw this.corrupt("manifest file is a symlink", {
+                path: entry.path,
+              });
+            }
+            if (isErrno(error, "ENOENT")) {
+              throw this.corrupt("manifest file is missing", {
+                path: entry.path,
+              });
+            }
+            throw error;
           }
-          if (modeClassOf(stat.mode) !== entry.mode) {
-            throw this.corrupt("manifest file mode class changed", {
-              path: entry.path,
-              expected: entry.mode,
-            });
-          }
-          const digest = await sha512HexOfFile(full);
-          if (digest !== entry.innerDigest) {
-            throw this.corrupt("manifest file content changed", {
-              path: entry.path,
-            });
+          try {
+            const fileStat = await handle.stat();
+            if (!fileStat.isFile()) {
+              throw this.corrupt("manifest file is not a regular file", {
+                path: entry.path,
+              });
+            }
+            if (fileStat.size !== entry.size) {
+              throw this.corrupt("manifest file size changed", {
+                path: entry.path,
+                expected: entry.size,
+                found: fileStat.size,
+              });
+            }
+            if (
+              process.platform !== "win32" &&
+              (fileStat.mode & 0o7777) !== committedMode(entry.mode)
+            ) {
+              throw this.corrupt("manifest file mode class changed", {
+                path: entry.path,
+                expected: entry.mode,
+              });
+            }
+            const digest = new Digest();
+            const buffer = Buffer.allocUnsafe(1 << 20);
+            let position = 0;
+            for (;;) {
+              const { bytesRead } = await handle.read(
+                buffer,
+                0,
+                buffer.length,
+                position,
+              );
+              if (bytesRead === 0) break;
+              digest.update(buffer.subarray(0, bytesRead));
+              position += bytesRead;
+            }
+            if (digest.hex() !== entry.innerDigest) {
+              throw this.corrupt("manifest file content changed", {
+                path: entry.path,
+              });
+            }
+          } finally {
+            await handle.close();
           }
           break;
         }
@@ -330,9 +384,13 @@ class RealizationChecker {
       this.allowAncestors(entry);
     }
     for (const linkPath of this.expectedLinks.keys()) {
-      this.allowAncestors(
-        path.relative(this.packageDir, linkPath).split(path.sep).join("/"),
-      );
+      const rel = path
+        .relative(this.packageDir, linkPath)
+        .split(path.sep)
+        .join("/");
+      if (rel !== "" && rel !== ".." && !rel.startsWith("../")) {
+        this.allowAncestors(rel);
+      }
     }
     await this.walkPackageDir(this.packageDir, "");
     const top = await this.readDir(this.modulesDir, "node_modules directory");
@@ -349,15 +407,17 @@ class RealizationChecker {
         });
       }
     }
+    const scopes = new Set<string>();
     const selfTop = this.node.name.split("/")[0] ?? "";
     for (const edge of this.node.edges) {
       if (this.isNested(edge.name)) continue;
       const segments = edge.name.split("/");
-      if (segments.length === 2 && segments[0] !== selfTop) {
-        await this.checkScopeDir(segments[0] ?? "");
+      if (segments.length === 2 && segments[0] !== selfTop && segments[0]) {
+        scopes.add(segments[0]);
       }
     }
-    if (selfTop.startsWith("@")) await this.checkScopeDir(selfTop);
+    if (selfTop.startsWith("@")) scopes.add(selfTop);
+    for (const scope of scopes) await this.checkScopeDir(scope);
   }
 
   /** True when the edge routes to a nested slot under the package. */
@@ -382,6 +442,9 @@ class RealizationChecker {
     }
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
       throw this.corrupt("scoped directory is not a real directory", { scope });
+    }
+    if (process.platform !== "win32" && (stat.mode & 0o7222) !== 0) {
+      throw this.corrupt("scoped directory has unsafe permissions", { scope });
     }
     const expected = new Set<string>();
     const pushChild = (name: string): void => {
@@ -436,6 +499,11 @@ class RealizationChecker {
         }
         if (entry === undefined && !this.allowedDirs.has(rel)) {
           throw this.corrupt("unexpected directory in package directory", {
+            path: rel,
+          });
+        }
+        if (process.platform !== "win32" && (stat.mode & 0o7222) !== 0) {
+          throw this.corrupt("package directory has unsafe permissions", {
             path: rel,
           });
         }

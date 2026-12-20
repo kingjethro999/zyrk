@@ -1,5 +1,12 @@
 import { constants } from "node:fs";
-import { open, rename, rm, stat, chmod, lstat } from "node:fs/promises";
+import {
+  chmod,
+  link as fsLink,
+  lstat,
+  open,
+  rename,
+  rm,
+} from "node:fs/promises";
 import * as path from "node:path";
 import { ZyrkError } from "../errors.ts";
 import {
@@ -8,7 +15,7 @@ import {
   objectIdOf,
   type ModeClass,
 } from "../util/hash.ts";
-import { ensureDirWithMode, fsyncDir, isErrno, mkdirp } from "../util/fsx.ts";
+import { ensureDirWithMode, fsyncDir, isErrno } from "../util/fsx.ts";
 import { randomId } from "../util/ids.ts";
 import { Store } from "./layout.ts";
 
@@ -66,10 +73,12 @@ export async function commitObjectFromStaging(
 ): Promise<CommittedObject> {
   const objectId = objectIdOf(staged.modeClass, staged.innerDigestHex);
   const target = objectPathFor(store, objectId);
-  await mkdirp(path.dirname(target));
+  await assertObjectStorePath(store, objectId);
+  const shardDir = path.dirname(target);
+  await ensureDirWithMode(path.dirname(shardDir), 0o700);
+  await ensureDirWithMode(shardDir, 0o700);
 
-  const existing = await statOrNull(target);
-  if (existing !== null) {
+  const reuseOrReject = async (): Promise<CommittedObject> => {
     const check = await verifyObjectPayload(store, {
       objectId,
       innerDigestHex: staged.innerDigestHex,
@@ -93,10 +102,19 @@ export async function commitObjectFromStaging(
       modeClass: staged.modeClass,
       bytes: staged.bytes,
     };
+  };
+
+  const existing = await lstatOrNull(target);
+  if (existing !== null) {
+    return reuseOrReject();
   }
 
+  // Normalize mode and fsync BEFORE publishing so no concurrent reader ever
+  // observes a writable or un-synced CAS inode.
+  const mode = committedMode(staged.modeClass);
   try {
-    await rename(staged.stagingPath, target);
+    await chmod(staged.stagingPath, mode);
+    await fsyncFileOnly(staged.stagingPath);
   } catch (error) {
     if (isErrno(error, "ENOENT")) {
       throw new ZyrkError(
@@ -113,9 +131,29 @@ export async function commitObjectFromStaging(
     throw error;
   }
 
-  const mode = committedMode(staged.modeClass);
-  await chmod(target, mode);
-  await fsyncFileAndDir(target, path.dirname(target));
+  try {
+    await fsLink(staged.stagingPath, target);
+  } catch (error) {
+    if (isErrno(error, "EEXIST")) {
+      return reuseOrReject();
+    }
+    if (isErrno(error, "ENOENT")) {
+      throw new ZyrkError(
+        "ZYRK_STORE_CORRUPT",
+        `staged object vanished before commit: ${staged.stagingPath}`,
+        {
+          detail: { stagingPath: staged.stagingPath, objectId },
+          remedy:
+            "re-run the operation; if it repeats, check for external cleanup of the store staging directory",
+          cause: error,
+        },
+      );
+    }
+    throw error;
+  }
+
+  await rm(staged.stagingPath, { force: true });
+  await fsyncDir(shardDir);
   return {
     objectId,
     innerDigestHex: staged.innerDigestHex,
@@ -148,6 +186,9 @@ export async function verifyObjectPayload(
         | "type-mismatch";
     }
 > {
+  if (objectIdOf(object.modeClass, object.innerDigestHex) !== object.objectId) {
+    return { ok: false, reason: "digest-mismatch" };
+  }
   const target = objectPathFor(store, object.objectId);
   let handle;
   try {
@@ -180,9 +221,10 @@ export async function verifyObjectPayload(
     if (digest.hex() !== object.innerDigestHex) {
       return { ok: false, reason: "digest-mismatch" };
     }
-    const expectedExec = object.modeClass === "exec";
-    const actualExec = (fileStat.mode & 0o111) !== 0;
-    if (expectedExec !== actualExec || (fileStat.mode & 0o222) !== 0) {
+    if (
+      process.platform !== "win32" &&
+      (fileStat.mode & 0o7777) !== committedMode(object.modeClass)
+    ) {
       return { ok: false, reason: "mode-mismatch" };
     }
     return { ok: true };
@@ -224,7 +266,7 @@ export async function objectExists(
   store: Store,
   objectId: string,
 ): Promise<boolean> {
-  return (await statOrNull(objectPathFor(store, objectId))) !== null;
+  return (await lstatOrNull(objectPathFor(store, objectId))) !== null;
 }
 
 /** Incident id used for quarantine directories; keeps the name schema-checkable. */
@@ -232,23 +274,22 @@ export function newIncidentId(): string {
   return `inc1_${randomId("", 16)}`;
 }
 
-async function statOrNull(target: string) {
+async function lstatOrNull(target: string) {
   try {
-    return await stat(target);
+    return await lstat(target);
   } catch (error) {
     if (isErrno(error, "ENOENT")) return null;
     throw error;
   }
 }
 
-async function fsyncFileAndDir(file: string, dir: string): Promise<void> {
+async function fsyncFileOnly(file: string): Promise<void> {
   const handle = await open(file, "r");
   try {
     await handle.sync();
   } finally {
     await handle.close();
   }
-  await fsyncDir(dir);
 }
 
 /** Validate ancestor directories before a quarantine rename can affect their children. */

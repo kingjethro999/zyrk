@@ -176,6 +176,20 @@ describe("verifyObjectPayload", () => {
       reason: "mode-mismatch",
     });
   });
+
+  it("rejects an objectId that does not match modeClass and innerDigestHex", async () => {
+    const staged = await stage("authentic content");
+    const committed = await commitObjectFromStaging(store, {
+      ...staged,
+      modeClass: "plain",
+    });
+    await expect(
+      verifyObjectPayload(store, {
+        ...committed,
+        modeClass: "exec",
+      }),
+    ).resolves.toEqual({ ok: false, reason: "digest-mismatch" });
+  });
 });
 
 describe("quarantineObject", () => {

@@ -360,4 +360,37 @@ describe("realization reuse verification (S01)", () => {
     expect(again.reused.length).toBe(2);
     expect(await readdir(path.join(root, "store", "staging"))).toEqual([]);
   });
+
+  it("rejects a symlinked node_modules directory inside a realization", async () => {
+    const { graph } = await fixtureGraph();
+    await realizeGraph({ store, graph });
+    const libContext = realizationDirFor(
+      store,
+      contextIdFor(graph, "lib@2.0.0"),
+    );
+    const modulesDir = path.join(libContext, "node_modules");
+    const copyDir = path.join(root, "fake-node_modules");
+    await mkdir(copyDir, { recursive: true });
+    await asWritable(libContext, 0o755, async () => {
+      await rmrfNoFollow(modulesDir);
+      await symlink(copyDir, modulesDir);
+    });
+    await expect(realizeGraph({ store, graph })).rejects.toMatchObject({
+      code: "ZYRK_STORE_CORRUPT",
+    });
+  });
+
+  it("rejects a writable or setuid-bit file mode in a realization", async () => {
+    const { graph } = await fixtureGraph();
+    await realizeGraph({ store, graph });
+    const libDir = packageDirIn(
+      realizationDirFor(store, contextIdFor(graph, "lib@2.0.0")),
+      "lib",
+    );
+    const indexFile = path.join(libDir, "index.js");
+    await chmod(indexFile, 0o644);
+    await expect(realizeGraph({ store, graph })).rejects.toMatchObject({
+      code: "ZYRK_STORE_CORRUPT",
+    });
+  });
 });

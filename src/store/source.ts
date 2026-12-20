@@ -19,7 +19,12 @@ import {
   EXTRACTION_POLICY_VERSION,
   SOURCE_MANIFEST_SCHEMA_VERSION,
 } from "../version.ts";
-import { recordObject, recordSource, type StoreDb } from "./db.ts";
+import {
+  recordObject,
+  recordSource,
+  withTransaction,
+  type StoreDb,
+} from "./db.ts";
 import { Store } from "./layout.ts";
 import {
   buildManifestDoc,
@@ -73,9 +78,53 @@ export async function commitExtractedSource(
     );
   }
 
+  // Validate ordering, duplicates, and totals BEFORE committing any object to
+  // the CAS so a rejected archive never leaves unindexed orphan objects.
+  const orderedEntries = [...extraction.entries].sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+  );
+  let files = 0;
+  let dirs = 0;
+  let symlinks = 0;
+  let logicalBytes = 0;
+  for (let i = 0; i < orderedEntries.length; i += 1) {
+    const entry = orderedEntries[i]!;
+    if (i > 0 && orderedEntries[i - 1]?.path === entry.path) {
+      throw new ZyrkError(
+        "ZYRK_EXTRACTION_UNSAFE",
+        `tarball for ${name}@${version} produced duplicate entry paths: ${entry.path}`,
+        {
+          detail: { name, version, path: entry.path },
+          remedy:
+            "reject the package; duplicate archive paths are ambiguous content",
+        },
+      );
+    }
+    if (entry.type === "file") {
+      files += 1;
+      logicalBytes += entry.size;
+    } else if (entry.type === "dir") dirs += 1;
+    else symlinks += 1;
+  }
+  if (
+    files !== extraction.totals.files ||
+    dirs !== extraction.totals.dirs ||
+    symlinks !== extraction.totals.symlinks ||
+    logicalBytes !== extraction.totals.logicalBytes
+  ) {
+    throw new ZyrkError(
+      "ZYRK_EXTRACTION_UNSAFE",
+      `tarball for ${name}@${version} reported inconsistent entry totals`,
+      {
+        detail: { name, version },
+        remedy: "reject the package; extracted totals do not match entries",
+      },
+    );
+  }
+
   // ---- 1. Commit every file as an immutable content object ----
   const manifestEntries: ManifestEntry[] = [];
-  for (const entry of extraction.entries) {
+  for (const entry of orderedEntries) {
     switch (entry.type) {
       case "file": {
         const committed = await commitObjectFromStaging(store, {
@@ -104,25 +153,6 @@ export async function commitExtractedSource(
           target: entry.target,
         });
         break;
-    }
-  }
-
-  // Canonical order is required by the manifest contract; enforce it here
-  // rather than trusting the extractor's emission order.
-  manifestEntries.sort((a, b) =>
-    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
-  );
-  for (let i = 1; i < manifestEntries.length; i += 1) {
-    if (manifestEntries[i - 1]?.path === manifestEntries[i]?.path) {
-      throw new ZyrkError(
-        "ZYRK_EXTRACTION_UNSAFE",
-        `tarball for ${name}@${version} produced duplicate entry paths: ${manifestEntries[i]?.path}`,
-        {
-          detail: { name, version, path: manifestEntries[i]?.path },
-          remedy:
-            "reject the package; duplicate archive paths are ambiguous content",
-        },
-      );
     }
   }
 
@@ -186,9 +216,8 @@ export async function commitExtractedSource(
         });
       }
     }
-    withSyncTransaction(
-      db,
-      () => {
+    try {
+      withTransaction(db, () => {
         for (const [objectId, info] of objects) {
           recordObject(db, { objectId, ...info, committedAt: verifiedAt });
         }
@@ -206,16 +235,18 @@ export async function commitExtractedSource(
           entryCount: manifestEntries.length,
           verifiedAt,
         });
-      },
-      () => {
-        // A metadata write failure must not present as a failed commit: the
-        // manifest is durable and the index is rebuildable (SPEC 30).
-        input.logger?.debug(
-          "source metadata index update failed; index is rebuildable",
-          { sourceId },
-        );
-      },
-    );
+      });
+    } catch (error) {
+      // A metadata write failure must not present as a failed commit: the
+      // manifest is durable and the index is rebuildable (SPEC 30).
+      input.logger?.debug(
+        "source metadata index update failed; index is rebuildable",
+        {
+          sourceId,
+          reason: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
   }
 
   return {
@@ -226,24 +257,4 @@ export async function commitExtractedSource(
     entryCount: manifestEntries.length,
     logicalBytes: extraction.totals.logicalBytes,
   };
-}
-
-/** Run `fn` in a SQLite transaction; report failures through `onError`. */
-function withSyncTransaction(
-  db: StoreDb,
-  fn: () => void,
-  onError: (error: unknown) => void,
-): void {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    fn();
-    db.exec("COMMIT");
-  } catch (error) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
-      // Keep the original error.
-    }
-    onError(error);
-  }
 }

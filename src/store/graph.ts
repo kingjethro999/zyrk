@@ -76,10 +76,37 @@ export function createGraphDoc(inputs: GraphNodeInput[]): GraphDoc {
 }
 
 const PEER_KEY_SUFFIX = /^#[0-9a-f]{8,}$/;
+const PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+
+function isValidPkgName(name: string): boolean {
+  return (
+    typeof name === "string" &&
+    name.length <= 214 &&
+    PACKAGE_NAME_RE.test(name) &&
+    name !== "node_modules" &&
+    name !== "__proto__" &&
+    name !== "constructor" &&
+    name !== "prototype"
+  );
+}
 
 export function validateGraph(doc: GraphDoc): void {
+  if (doc.schemaVersion !== 1) fail("unsupported graph schema version");
+  if (
+    !Number.isInteger(doc.canonicalizationVersion) ||
+    doc.canonicalizationVersion < 1
+  )
+    fail("invalid graph canonicalization version");
   const keys = new Set<string>();
   for (const node of doc.nodes) {
+    if (!isValidPkgName(node.name)) fail(`invalid node package name`);
+    if (
+      typeof node.sourceId !== "string" ||
+      /[\0/\\]/.test(node.sourceId) ||
+      node.sourceId.includes("..")
+    ) {
+      fail(`invalid source id on ${node.key}`);
+    }
     const base = nodeKeyOf(node.name, node.version);
     const suffixed =
       node.key.startsWith(`${base}#`) &&
@@ -93,6 +120,7 @@ export function validateGraph(doc: GraphDoc): void {
   for (const node of doc.nodes) {
     const names = new Set<string>();
     for (const edge of node.edges) {
+      if (!isValidPkgName(edge.name)) fail(`invalid edge name on ${node.key}`);
       if (names.has(edge.name))
         fail(`duplicate dependency name ${edge.name} on ${node.key}`);
       names.add(edge.name);
@@ -106,13 +134,17 @@ export function validateGraph(doc: GraphDoc): void {
 
 /** Hash over the whole graph, independent of node ordering. */
 export function graphHash(doc: GraphDoc): string {
-  const serialized = doc.nodes.map((node) => [
-    node.key,
-    node.name,
-    node.version,
-    node.sourceId,
-    node.edges.map((edge) => [edge.name, edge.target]),
-  ]);
+  const serialized = [...doc.nodes]
+    .sort((a, b) => compareStrings(a.key, b.key))
+    .map((node) => [
+      node.key,
+      node.name,
+      node.version,
+      node.sourceId,
+      [...node.edges]
+        .sort(compareEdges)
+        .map((edge) => [edge.name, edge.target]),
+    ]);
   return sha512Hex(
     canonicalJson({ v: doc.canonicalizationVersion, nodes: serialized }),
   );
@@ -130,15 +162,21 @@ export function contextIdFor(doc: GraphDoc, rootKey: string): string {
 
   const numbers = new Map<string, number>();
   const order: string[] = [];
-  const visit = (key: string): void => {
-    if (numbers.has(key)) return;
+  // Iterative preorder DFS so deep graphs cannot overflow the JS call stack.
+  const stack: string[] = [rootKey];
+  while (stack.length > 0) {
+    const key = stack.pop()!;
+    if (numbers.has(key)) continue;
     numbers.set(key, order.length);
     order.push(key);
     const node = byKey.get(key);
     if (node === undefined) fail(`edge reaches missing node ${key}`);
-    for (const edge of [...node.edges].sort(compareEdges)) visit(edge.target);
-  };
-  visit(rootKey);
+    const sortedEdges = [...node.edges].sort(compareEdges);
+    for (let i = sortedEdges.length - 1; i >= 0; i -= 1) {
+      const target = sortedEdges[i]!.target;
+      if (!numbers.has(target)) stack.push(target);
+    }
+  }
 
   const serialized = order.map((key) => {
     const node = byKey.get(key);

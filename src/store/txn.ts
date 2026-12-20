@@ -1,5 +1,6 @@
 import { open, readFile } from "node:fs/promises";
 import * as path from "node:path";
+import { ZyrkError } from "../errors.ts";
 import { canonicalJson } from "../util/json.ts";
 import {
   ensureDirWithMode,
@@ -93,19 +94,45 @@ export class Transaction {
       throw error;
     }
     let last: TransactionState | null = null;
-    for (const line of text.split("\n")) {
-      if (line === "") continue;
+    const lines = text.split("\n").filter((line) => line !== "");
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!;
+      let parsed: unknown;
       try {
-        const parsed = JSON.parse(line) as Partial<JournalEntry>;
-        if (
-          parsed.event === "state" &&
-          typeof parsed.state === "string" &&
-          (TXN_STATES as readonly string[]).includes(parsed.state)
-        ) {
-          last = parsed.state as TransactionState;
-        }
+        parsed = JSON.parse(line);
       } catch {
-        // A torn final line after a crash is expected; earlier lines stand.
+        // A torn final line after a crash is expected; mid-file corruption is not.
+        if (i === lines.length - 1) break;
+        throw new ZyrkError(
+          "ZYRK_STORE_CORRUPT",
+          "Transaction journal is corrupted before its final line.",
+          {
+            remedy:
+              "Inspect the store staging directory before retrying the operation.",
+          },
+        );
+      }
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed)
+      ) {
+        throw new ZyrkError(
+          "ZYRK_STORE_CORRUPT",
+          "Transaction journal entry is not an object.",
+          {
+            remedy:
+              "Inspect the store staging directory before retrying the operation.",
+          },
+        );
+      }
+      const entry = parsed as Partial<JournalEntry>;
+      if (
+        entry.event === "state" &&
+        typeof entry.state === "string" &&
+        (TXN_STATES as readonly string[]).includes(entry.state)
+      ) {
+        last = entry.state as TransactionState;
       }
     }
     return last;

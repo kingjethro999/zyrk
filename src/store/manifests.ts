@@ -1,10 +1,26 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { link as fsLink, open, rm } from "node:fs/promises";
 import * as path from "node:path";
 import { ZyrkError } from "../errors.ts";
-import { manifestHashOf, type ModeClass } from "../util/hash.ts";
-import { pathExists, writeFileAtomic } from "../util/fsx.ts";
-import { SOURCE_MANIFEST_SCHEMA_VERSION } from "../version.ts";
+import { chaseSymlinkChain } from "../extract/tarball.ts";
+import {
+  manifestHashOf,
+  objectIdOf,
+  sourceIdOf,
+  type ModeClass,
+} from "../util/hash.ts";
+import {
+  ensureDirWithMode,
+  fsyncDir,
+  isErrno,
+  randomTempName,
+} from "../util/fsx.ts";
+import {
+  EXTRACTION_POLICY_VERSION,
+  SOURCE_MANIFEST_SCHEMA_VERSION,
+} from "../version.ts";
 import { Store } from "./layout.ts";
+import { assertRealStoreDirectory } from "./objects.ts";
 
 /**
  * Source manifests (SPEC 8.3): the canonical description of what a verified
@@ -114,11 +130,12 @@ export function buildManifestDoc(
 export async function writeSourceManifest(
   store: Store,
   doc: SourceManifestDoc,
-  options: { verifiedAt: string } = { verifiedAt: new Date().toISOString() },
 ): Promise<{ created: boolean }> {
-  void options;
   const target = sourceManifestPath(store, doc.manifest.sourceId);
-  if (await pathExists(target)) {
+  const sourceDir = path.dirname(target);
+  await assertRealStoreDirectory(store.paths.sourcesDir);
+  await ensureDirWithMode(sourceDir, 0o700);
+  const reuseOrReject = async (): Promise<{ created: boolean }> => {
     const existing = await readSourceManifest(store, doc.manifest.sourceId);
     if (existing.manifestHash !== doc.manifestHash) {
       throw new ZyrkError(
@@ -132,11 +149,28 @@ export async function writeSourceManifest(
       );
     }
     return { created: false };
+  };
+  const temp = randomTempName(sourceDir, "manifest");
+  try {
+    const handle = await open(temp, "wx", 0o444);
+    try {
+      await handle.writeFile(`${JSON.stringify(doc, null, 2)}\n`);
+      if (process.platform !== "win32") await handle.chmod(0o444);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    try {
+      await fsLink(temp, target);
+    } catch (error) {
+      if (isErrno(error, "EEXIST")) return await reuseOrReject();
+      throw error;
+    }
+    await fsyncDir(sourceDir);
+    return { created: true };
+  } finally {
+    await rm(temp, { force: true }).catch(() => {});
   }
-  await writeFileAtomic(target, `${JSON.stringify(doc, null, 2)}\n`, {
-    mode: 0o444,
-  });
-  return { created: true };
 }
 
 export async function readSourceManifest(
@@ -144,9 +178,21 @@ export async function readSourceManifest(
   sourceId: string,
 ): Promise<SourceManifestDoc> {
   const target = sourceManifestPath(store, sourceId);
+  await assertRealStoreDirectory(store.paths.sourcesDir);
+  await assertRealStoreDirectory(path.dirname(target));
   let text: string;
+  let handle;
   try {
-    text = await readFile(target, "utf8");
+    handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile()) {
+        throw new Error("manifest is not a regular file");
+      }
+      text = await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
   } catch (error) {
     throw new ZyrkError(
       "ZYRK_STORE_CORRUPT",
@@ -223,13 +269,46 @@ function validateManifestDoc(
     bad("unsupported schema version");
   if (m["sourceId"] !== sourceId) bad("source id does not match its directory");
   if (m["sourceType"] !== "registry") bad("unsupported source type");
-  if (typeof m["name"] !== "string" || m["name"] === "") bad("missing name");
+  if (
+    typeof m["name"] !== "string" ||
+    m["name"] === "" ||
+    m["name"].length > 214 ||
+    !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(m["name"])
+  )
+    bad("invalid package name");
   if (typeof m["version"] !== "string" || m["version"] === "")
     bad("missing version");
   if (typeof m["origin"] !== "string") bad("missing origin");
+  try {
+    const parsedOrigin = new URL(m["origin"] as string);
+    if (
+      (parsedOrigin.protocol !== "https:" &&
+        parsedOrigin.protocol !== "http:") ||
+      parsedOrigin.username !== "" ||
+      parsedOrigin.password !== "" ||
+      parsedOrigin.search !== "" ||
+      parsedOrigin.hash !== ""
+    ) {
+      bad("unsafe origin");
+    }
+  } catch {
+    bad("invalid origin");
+  }
   if (typeof m["integrity"] !== "string") bad("missing integrity");
   if (typeof m["extractionPolicyVersion"] !== "number")
     bad("missing extraction policy version");
+  if (m["extractionPolicyVersion"] === EXTRACTION_POLICY_VERSION) {
+    const expectedSourceId = sourceIdOf({
+      sourceType: "registry",
+      name: m["name"] as string,
+      version: m["version"] as string,
+      origin: m["origin"] as string,
+      integrity: m["integrity"] as string,
+    });
+    if (expectedSourceId !== sourceId) {
+      bad("source id does not match recorded source identity fields");
+    }
+  }
 
   const entries = m["entries"];
   if (!Array.isArray(entries)) bad("entries is not an array");
@@ -238,6 +317,8 @@ function validateManifestDoc(
   let dirs = 0;
   let symlinks = 0;
   let logicalBytes = 0;
+  const entryTypes = new Map<string, string>();
+  const symlinkMap = new Map<string, string>();
   for (const rawEntry of entries as unknown[]) {
     if (typeof rawEntry !== "object" || rawEntry === null)
       bad("entry is not an object");
@@ -275,11 +356,17 @@ function validateManifestDoc(
         const mode = entry["mode"];
         if (mode !== "plain" && mode !== "exec")
           bad(`file entry has invalid mode: ${entryPath}`);
+        if (
+          objectIdOf(mode, entry["innerDigest"] as string) !== entry["objectId"]
+        )
+          bad(`file entry object id disagrees with digest/mode: ${entryPath}`);
         logicalBytes += entry["size"] as number;
+        entryTypes.set(entryPath, "file");
         break;
       }
       case "dir":
         dirs += 1;
+        entryTypes.set(entryPath, "dir");
         break;
       case "symlink":
         symlinks += 1;
@@ -287,9 +374,28 @@ function validateManifestDoc(
           bad(`symlink entry has invalid target: ${entryPath}`);
         }
         validateSymlinkTarget(entry["target"] as string, entryPath, bad);
+        entryTypes.set(entryPath, "symlink");
+        symlinkMap.set(entryPath, entry["target"] as string);
         break;
       default:
         bad(`entry has unknown type at ${entryPath}`);
+    }
+  }
+  for (const entryPath of entryTypes.keys()) {
+    const segments = entryPath.split("/");
+    let ancestor = "";
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      ancestor = ancestor === "" ? segments[i]! : `${ancestor}/${segments[i]!}`;
+      const existing = entryTypes.get(ancestor);
+      if (existing !== undefined && existing !== "dir") {
+        bad(`entry ancestor collides with non-directory: ${ancestor}`);
+      }
+    }
+  }
+  for (const [linkPath, linkTarget] of symlinkMap) {
+    const chased = chaseSymlinkChain(linkPath, linkTarget, symlinkMap);
+    if (chased.escaped || chased.tooDeep) {
+      bad(`symlink chain escapes or exceeds depth limit: ${linkPath}`);
     }
   }
 
@@ -317,7 +423,11 @@ function validateManifestDoc(
     bad("missing manifest hash");
 
   const provenance = doc["provenance"];
-  if (typeof provenance !== "object" || provenance === null)
+  if (
+    typeof provenance !== "object" ||
+    provenance === null ||
+    Array.isArray(provenance)
+  )
     bad("missing provenance");
 
   return doc as unknown as SourceManifestDoc;
@@ -349,7 +459,9 @@ function validateSymlinkTarget(
 ): void {
   if (target.includes("\0")) bad(`symlink target contains NUL: ${entryPath}`);
   if (target.startsWith("/")) bad(`symlink target is absolute: ${entryPath}`);
-  if (/^[A-Za-z]:/.test(target) || target.startsWith("\\")) {
+  if (target.includes("\\"))
+    bad(`symlink target contains backslash: ${entryPath}`);
+  if (/^[A-Za-z]:/.test(target)) {
     bad(`symlink target escapes: ${entryPath}`);
   }
   // Walk the target relative to the link's containing directory; the level
