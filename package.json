@@ -1,6 +1,6 @@
 {
   "name": "zyrk",
-  "version": "0.11.8",
+  "version": "0.11.9",
   "description": "Storage-efficient Node package manager: one verified store per user, shared across projects through links.",
   "license": "MIT",
   "type": "module",
@@ -39,7 +39,8 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "tar": "8.1.10"
+    "tar": "8.1.10",
+    "minimatch": "11.0.19"
   },
   "repository": {
     "type": "git",
