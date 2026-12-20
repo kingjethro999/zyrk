@@ -1,8 +1,8 @@
+import { constants } from "node:fs";
 import {
   open,
-  lstat,
-  readFile,
   readdir,
+  realpath,
   rename,
   rm,
   symlink as fsSymlink,
@@ -12,6 +12,7 @@ import { ZyrkError } from "../errors.ts";
 import { acquireLock } from "../util/locks.ts";
 import {
   ensureDirWithMode,
+  fsyncDir,
   isErrno,
   mkdirp,
   pathExists,
@@ -20,6 +21,7 @@ import {
 } from "../util/fsx.ts";
 import { randomId } from "../util/ids.ts";
 import { canonicalJson } from "../util/json.ts";
+import { packageName } from "../install/lock.ts";
 
 /**
  * Project projection: direct dependency links plus `.bin` and install state
@@ -74,7 +76,14 @@ async function appendEvent(
 ): Promise<void> {
   const target = journalPath(projectDir);
   await mkdirp(path.dirname(target));
-  const handle = await open(target, "a", 0o600);
+  const handle = await open(
+    target,
+    constants.O_WRONLY |
+      constants.O_CREAT |
+      constants.O_APPEND |
+      constants.O_NOFOLLOW,
+    0o600,
+  );
   try {
     await handle.write(`${canonicalJson(event)}\n`);
     await handle.sync();
@@ -85,40 +94,80 @@ async function appendEvent(
 
 async function readEvents(projectDir: string): Promise<ProjectionEvent[]> {
   let text: string;
+  let handle;
   try {
-    text = await readFile(journalPath(projectDir), "utf8");
+    handle = await open(
+      journalPath(projectDir),
+      constants.O_RDONLY | constants.O_NOFOLLOW,
+    );
+    try {
+      text = await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
   } catch (error) {
     if (isErrno(error, "ENOENT")) return [];
     throw error;
   }
   const events: ProjectionEvent[] = [];
-  for (const line of text.split("\n")) {
-    if (line === "") continue;
+  const lines = text.split("\n").filter((line) => line !== "");
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    let parsed: unknown;
     try {
-      const event = JSON.parse(line) as ProjectionEvent;
-      if (!/^gen1_[a-zA-Z0-9_-]+$/.test(event.generationId))
-        throw new Error("invalid generation");
-      if (
-        event.files?.some(
-          (file) =>
-            !["package.json", "package-lock.json"].includes(file.name) ||
-            (file.before !== null && typeof file.before !== "string") ||
-            typeof file.after !== "string",
-        )
-      )
-        throw new Error("invalid files");
-      events.push(event);
-    } catch (error) {
-      if (!(error instanceof SyntaxError))
-        throw new ZyrkError(
-          "ZYRK_STORE_CORRUPT",
-          "Project recovery journal is malformed.",
-          { remedy: "Restore the local journal before retrying installation." },
-        );
-      // A torn final append may be ignored; durable earlier events remain.
+      parsed = JSON.parse(line);
+    } catch {
+      // A torn final append may be ignored; earlier corruption is fatal.
+      if (i === lines.length - 1) break;
+      throw new ZyrkError(
+        "ZYRK_STORE_CORRUPT",
+        "Project recovery journal is malformed.",
+        { remedy: "Restore the local journal before retrying installation." },
+      );
     }
+    const event = parsed as Partial<ProjectionEvent>;
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed) ||
+      !["staged", "old-moved", "published", "done"].includes(
+        String(event.event),
+      ) ||
+      typeof event.generationId !== "string" ||
+      !/^gen1_[a-zA-Z0-9_-]+$/.test(event.generationId) ||
+      event.files?.some(
+        (file) =>
+          !["package.json", "package-lock.json"].includes(file.name) ||
+          (file.before !== null && typeof file.before !== "string") ||
+          typeof file.after !== "string",
+      )
+    ) {
+      throw new ZyrkError(
+        "ZYRK_STORE_CORRUPT",
+        "Project recovery journal is malformed.",
+        { remedy: "Restore the local journal before retrying installation." },
+      );
+    }
+    events.push(event as ProjectionEvent);
   }
   return events;
+}
+
+function validateProjectFiles(
+  files: ReadonlyArray<{
+    name: "package.json" | "package-lock.json";
+    contents: string;
+  }>,
+): void {
+  for (const file of files) {
+    if (file.name !== "package.json" && file.name !== "package-lock.json") {
+      throw new ZyrkError(
+        "ZYRK_MANIFEST_INVALID",
+        "Unsafe project metadata filename.",
+        { remedy: "Only package.json and package-lock.json may be written." },
+      );
+    }
+  }
 }
 
 /**
@@ -164,6 +213,7 @@ export async function recoverProjection(projectDir: string): Promise<void> {
       event.generationId === last.generationId && event.files !== undefined,
   );
   if (staged?.files) {
+    const { readFile } = await import("node:fs/promises");
     let active: unknown;
     try {
       active = JSON.parse(
@@ -239,132 +289,218 @@ export async function installProjection(
     const nodeModules = path.join(projectDir, "node_modules");
 
     await ensureDirWithMode(staging, 0o755);
-    for (const entry of entries) {
-      if (
-        !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(
-          entry.name,
-        ) ||
-        entry.name === "node_modules"
-      )
-        throw new ZyrkError(
-          "ZYRK_MANIFEST_INVALID",
-          "Unsafe projection dependency name.",
-          { remedy: "Use a valid registry package name." },
+    let published = false;
+    try {
+      const seenDeps = new Set<string>();
+      const allowedRoots: string[] = [];
+      for (const entry of entries) {
+        if (!packageName(entry.name))
+          throw new ZyrkError(
+            "ZYRK_MANIFEST_INVALID",
+            "Unsafe projection dependency name.",
+            { remedy: "Use a valid registry package name." },
+          );
+        const folded = entry.name.toLowerCase();
+        if (seenDeps.has(folded))
+          throw new ZyrkError(
+            "ZYRK_MANIFEST_INVALID",
+            "Duplicate or case-colliding projection dependency name.",
+            { remedy: "Remove conflicting dependency names." },
+          );
+        seenDeps.add(folded);
+        if (
+          typeof entry.linkTarget !== "string" ||
+          entry.linkTarget === "" ||
+          entry.linkTarget.includes("\0") ||
+          !path.isAbsolute(entry.linkTarget)
+        )
+          throw new ZyrkError(
+            "ZYRK_MANIFEST_INVALID",
+            "Unsafe projection link target.",
+            { remedy: "Use a valid absolute package realization path." },
+          );
+        const target = path.join(staging, ...entry.name.split("/"));
+        await mkdirp(path.dirname(target));
+        await fsSymlink(entry.linkTarget, target);
+        const canonicalRoot = await realpath(entry.linkTarget).catch(
+          () => null,
         );
-      const target = path.join(staging, ...entry.name.split("/"));
-      await mkdirp(path.dirname(target));
-      await fsSymlink(entry.linkTarget, target);
-    }
+        if (canonicalRoot !== null) allowedRoots.push(canonicalRoot);
+      }
 
-    if (Object.keys(options.bins ?? {}).length) {
-      await mkdirp(path.join(staging, ".bin"));
-      for (const [name, target] of Object.entries(options.bins ?? {})) {
-        if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name))
-          throw new ZyrkError("ZYRK_MANIFEST_INVALID", "Unsafe binary name.", {
-            remedy: "Use a package with safe bin entries.",
-          });
-        const stat = await lstat(target);
-        const quote = (value: string): string =>
-          "'" + value.replaceAll("'", "'\\''") + "'";
-        const handle = await open(target, "r");
-        const prefix = Buffer.alloc(256);
-        let count: number;
-        try {
-          count = (await handle.read(prefix, 0, prefix.length, 0)).bytesRead;
-        } finally {
-          await handle.close();
-        }
-        const firstLine =
-          prefix.subarray(0, count).toString("utf8").split("\n")[0] ?? "";
-        const node = firstLine.startsWith("#!")
-          ? /^#!.*\bnode(?:\s|$)/.test(firstLine)
-          : /\.(?:[cm]?js|ts)$/.test(target);
-        if ((stat.mode & 0o111) !== 0 && (!node || firstLine.startsWith("#!")))
-          await fsSymlink(target, path.join(staging, ".bin", name));
-        else {
-          if (!node)
+      if (Object.keys(options.bins ?? {}).length) {
+        await mkdirp(path.join(staging, ".bin"));
+        const seenBins = new Set<string>();
+        for (const [name, target] of Object.entries(options.bins ?? {})) {
+          if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name))
             throw new ZyrkError(
               "ZYRK_MANIFEST_INVALID",
-              "Non-executable dependency bin has no Node entry point.",
-              { remedy: "Select a package shipping executable bin files." },
+              "Unsafe binary name.",
+              {
+                remedy: "Use a package with safe bin entries.",
+              },
             );
-          await writeFileAtomic(
-            path.join(staging, ".bin", name),
-            `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(target)} "$@"\n`,
-            { mode: 0o755 },
-          );
+          const foldedBin = name.toLowerCase();
+          if (seenBins.has(foldedBin))
+            throw new ZyrkError(
+              "ZYRK_MANIFEST_INVALID",
+              "Duplicate or case-colliding binary name.",
+              { remedy: "Remove conflicting package bin names." },
+            );
+          seenBins.add(foldedBin);
+          if (
+            typeof target !== "string" ||
+            target === "" ||
+            target.includes("\0") ||
+            !path.isAbsolute(target)
+          )
+            throw new ZyrkError(
+              "ZYRK_MANIFEST_INVALID",
+              "Unsafe dependency binary path.",
+              { remedy: "Use a package with safe bin entries." },
+            );
+          const realTarget = await realpath(target).catch(() => null);
+          if (
+            realTarget === null ||
+            !allowedRoots.some(
+              (rootDir) =>
+                realTarget === rootDir ||
+                realTarget.startsWith(`${rootDir}${path.sep}`),
+            )
+          ) {
+            throw new ZyrkError(
+              "ZYRK_MANIFEST_INVALID",
+              "Dependency binary target escapes projected packages.",
+              {
+                remedy:
+                  "Use a package whose bin entries stay inside its directory.",
+              },
+            );
+          }
+          const quote = (value: string): string =>
+            "'" + value.replaceAll("'", "'\\''") + "'";
+          const handle = await open(realTarget, "r");
+          const prefix = Buffer.alloc(256);
+          let count: number;
+          let targetStat;
+          try {
+            targetStat = await handle.stat();
+            if (!targetStat.isFile()) {
+              throw new ZyrkError(
+                "ZYRK_MANIFEST_INVALID",
+                "Dependency binary target is not a regular file.",
+                { remedy: "Select a package shipping regular bin files." },
+              );
+            }
+            count = (await handle.read(prefix, 0, prefix.length, 0)).bytesRead;
+          } finally {
+            await handle.close();
+          }
+          const firstLine =
+            prefix.subarray(0, count).toString("utf8").split("\n")[0] ?? "";
+          const node = firstLine.startsWith("#!")
+            ? /^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?)?(?:[^\s]*\/)?node(?:\s|$)/.test(
+                firstLine,
+              )
+            : /\.(?:[cm]?js|ts)$/.test(realTarget);
+          if (
+            (targetStat.mode & 0o111) !== 0 &&
+            (!node || firstLine.startsWith("#!"))
+          )
+            await fsSymlink(target, path.join(staging, ".bin", name));
+          else {
+            if (!node)
+              throw new ZyrkError(
+                "ZYRK_MANIFEST_INVALID",
+                "Non-executable dependency bin has no Node entry point.",
+                { remedy: "Select a package shipping executable bin files." },
+              );
+            await writeFileAtomic(
+              path.join(staging, ".bin", name),
+              `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(target)} "$@"\n`,
+              { mode: 0o755 },
+            );
+          }
         }
       }
-    }
-    await ensureDirWithMode(path.join(staging, ".zyrk"), 0o755);
-    const state = {
-      schemaVersion: 1,
-      generationId,
-      ...(options.projectId === undefined
-        ? {}
-        : { projectId: options.projectId }),
-      linker: "shared",
-      createdAt: new Date().toISOString(),
-      readiness: options.readiness ?? "ready",
-      ...options.metadata,
-      direct: entries.map((entry) => ({
-        name: entry.name,
-        target: entry.linkTarget,
-      })),
-    };
-    await writeFileAtomic(
-      path.join(staging, ".zyrk", "install-state.json"),
-      `${JSON.stringify(state, null, 2)}\n`,
-      {
-        mode: 0o644,
-      },
-    );
-    const files = [];
-    for (const file of options.files ?? []) {
-      let before: string | null = null;
-      try {
-        before = await readFile(path.join(projectDir, file.name), "utf8");
-      } catch (error) {
-        if (!isErrno(error, "ENOENT")) throw error;
+      await ensureDirWithMode(path.join(staging, ".zyrk"), 0o755);
+      const state = {
+        linker: "shared",
+        ...options.metadata,
+        schemaVersion: 1,
+        generationId,
+        ...(options.projectId === undefined
+          ? {}
+          : { projectId: options.projectId }),
+        createdAt: new Date().toISOString(),
+        readiness: options.readiness ?? "ready",
+        direct: entries.map((entry) => ({
+          name: entry.name,
+          target: entry.linkTarget,
+        })),
+      };
+      await writeFileAtomic(
+        path.join(staging, ".zyrk", "install-state.json"),
+        `${JSON.stringify(state, null, 2)}\n`,
+        {
+          mode: 0o644,
+        },
+      );
+      validateProjectFiles(options.files ?? []);
+      const { readFile } = await import("node:fs/promises");
+      const files = [];
+      for (const file of options.files ?? []) {
+        let before: string | null = null;
+        try {
+          before = await readFile(path.join(projectDir, file.name), "utf8");
+        } catch (error) {
+          if (!isErrno(error, "ENOENT")) throw error;
+        }
+        files.push({ name: file.name, before, after: file.contents });
       }
-      files.push({ name: file.name, before, after: file.contents });
-    }
-    await appendEvent(projectDir, {
-      at: new Date().toISOString(),
-      event: "staged",
-      generationId,
-      files,
-    });
-    for (const file of files)
-      await writeFileAtomic(path.join(projectDir, file.name), file.after, {
-        mode: 0o644,
-      });
-
-    const hadPrevious = await pathExists(nodeModules);
-    if (hadPrevious) {
-      await rename(nodeModules, previous);
       await appendEvent(projectDir, {
         at: new Date().toISOString(),
-        event: "old-moved",
+        event: "staged",
+        generationId,
+        files,
+      });
+      for (const file of files)
+        await writeFileAtomic(path.join(projectDir, file.name), file.after, {
+          mode: 0o644,
+        });
+
+      const hadPrevious = await pathExists(nodeModules);
+      if (hadPrevious) {
+        await rename(nodeModules, previous);
+        await fsyncDir(projectDir);
+        await appendEvent(projectDir, {
+          at: new Date().toISOString(),
+          event: "old-moved",
+          generationId,
+        });
+      }
+      await rename(staging, nodeModules);
+      published = true;
+      await fsyncDir(projectDir);
+      await appendEvent(projectDir, {
+        at: new Date().toISOString(),
+        event: "published",
         generationId,
       });
+
+      if (hadPrevious) await rmrfNoFollow(previous);
+      await appendEvent(projectDir, {
+        at: new Date().toISOString(),
+        event: "done",
+        generationId,
+      });
+      await rm(journalPath(projectDir), { force: true });
+
+      return { nodeModulesDir: nodeModules, generationId };
+    } catch (error) {
+      if (!published) await rmrfNoFollow(staging).catch(() => {});
+      throw error;
     }
-    await rename(staging, nodeModules);
-    await appendEvent(projectDir, {
-      at: new Date().toISOString(),
-      event: "published",
-      generationId,
-    });
-
-    if (hadPrevious) await rmrfNoFollow(previous);
-    await appendEvent(projectDir, {
-      at: new Date().toISOString(),
-      event: "done",
-      generationId,
-    });
-    await rm(journalPath(projectDir), { force: true });
-
-    return { nodeModulesDir: nodeModules, generationId };
   } finally {
     await lock?.release();
   }
@@ -378,6 +514,9 @@ export async function installMetadata(
     contents: string;
   }>,
 ): Promise<void> {
+  await recoverProjection(projectDir);
+  validateProjectFiles(files);
+  const { readFile } = await import("node:fs/promises");
   const generationId = `gen1_${randomId("", 12)}`;
   const snapshots = [];
   for (const file of files) {

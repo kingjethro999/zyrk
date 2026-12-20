@@ -52,36 +52,45 @@ export class OverridePolicy {
         range: string | undefined,
         replacement: string | undefined;
       if (key !== undefined) {
+        let parsedName: string | undefined;
+        let parsedRange: string | undefined;
+        let invalidSelector = false;
         try {
           const spec = npa(key);
-          name = spec.name;
-          range = spec.rawSpec || "*";
+          parsedName = spec.name;
+          parsedRange = spec.rawSpec || "*";
           if (
-            !name ||
-            !packageName(name) ||
+            !parsedName ||
+            !packageName(parsedName) ||
             !["version", "range"].includes(spec.type) ||
-            validRange(range) === null
-          )
-            invalid(
-              "selector must be a package name and optional semver range",
-            );
+            validRange(parsedRange) === null
+          ) {
+            invalidSelector = true;
+          }
         } catch {
           invalid("invalid registry override selector");
         }
+        if (invalidSelector) {
+          invalid("selector must be a package name and optional semver range");
+        }
+        name = parsedName;
+        range = parsedRange;
         const self = value["."];
         if (self !== undefined && typeof self !== "string")
           invalid("self replacement must be a string");
-        replacement = self === undefined ? range! : self || "*";
-        if (replacement.startsWith("$")) {
+        replacement = self === undefined ? undefined : self || "*";
+        if (replacement !== undefined && replacement.startsWith("$")) {
           const reference = replacement.slice(1);
           if (!packageName(reference) || !Object.hasOwn(references, reference))
             invalid("unknown direct dependency reference");
           replacement = references[reference]!;
         }
-        try {
-          parseRequirement(name!, replacement);
-        } catch {
-          invalid("replacement must use a supported registry source");
+        if (replacement !== undefined) {
+          try {
+            parseRequirement(name!, replacement);
+          } catch {
+            invalid("replacement must use a supported registry source");
+          }
         }
       } else if (Object.hasOwn(value, "."))
         invalid("root cannot contain a self replacement");
@@ -119,6 +128,31 @@ export class OverridePolicy {
     name: string,
     spec: string,
   ): { spec: string; context: OverrideContext } {
+    let targetName = name;
+    let targetSpec = spec;
+    let isAlias = false;
+    let parsedOk = false;
+    let targetKind: "exact" | "range" | "tag" | undefined;
+    try {
+      const workspaceRange = spec.startsWith("workspace:")
+        ? spec.slice(10)
+        : undefined;
+      const requested = parseRequirement(
+        name,
+        workspaceRange === undefined
+          ? spec
+          : ["*", "^", "~"].includes(workspaceRange)
+            ? "*"
+            : workspaceRange,
+      );
+      targetName = requested.realName;
+      targetSpec = requested.targetSpec;
+      targetKind = requested.targetKind;
+      isAlias = requested.kind === "alias";
+      parsedOk = true;
+    } catch {
+      // Fall back to edge name for local/file/link specs.
+    }
     const seen = new Set<string>();
     for (
       let ancestor: OverrideContext | undefined = context;
@@ -133,33 +167,26 @@ export class OverridePolicy {
         const key = `${rule.name!}@${rule.range!}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        if (rule.name !== name) continue;
+        if (rule.name !== targetName) continue;
         let matches = rule.range === "*";
         if (!matches) {
-          try {
-            const workspaceRange = spec.startsWith("workspace:")
-              ? spec.slice(10)
-              : undefined;
-            const requested = parseRequirement(
-              name,
-              workspaceRange === undefined
-                ? spec
-                : ["*", "^", "~"].includes(workspaceRange)
-                  ? "*"
-                  : workspaceRange,
-            );
+          if (parsedOk) {
             matches =
-              requested.targetKind === "tag" ||
-              intersects(requested.targetSpec, rule.range!);
-          } catch {
+              targetKind === "tag" || intersects(targetSpec, rule.range!);
+          } else {
             matches = spec.startsWith("file:") || spec.startsWith("link:");
           }
         }
-        if (matches)
-          return {
-            spec: rule.value === "*" ? spec : rule.value!,
-            context: rule,
-          };
+        if (matches) {
+          if (rule.value === undefined || rule.value === "*") {
+            return { spec, context: rule };
+          }
+          const rewritten =
+            isAlias && !rule.value.startsWith("npm:")
+              ? `npm:${targetName}@${rule.value}`
+              : rule.value;
+          return { spec: rewritten, context: rule };
+        }
       }
     }
     return { spec, context };

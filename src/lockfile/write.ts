@@ -10,6 +10,7 @@ import { CONTEXT_CANONICALIZATION_VERSION } from "../version.ts";
 import { writeFileAtomic } from "../util/fsx.ts";
 import {
   ZYRK_LOCK_EXTENSION_VERSION,
+  ZYRK_PLATFORM_POLICY,
   ZYRK_RESOLVER_POLICY,
   type NpmLockDoc,
   type ZyrkLockExtension,
@@ -72,7 +73,10 @@ export async function writeLockfile(
     options.resolution.nodes.map((node) => [node.key, node]),
   );
 
-  const packages: Record<string, Record<string, unknown>> = {};
+  const packages = Object.create(null) as Record<
+    string,
+    Record<string, unknown>
+  >;
   const existingPackages = existing.packages ?? {};
   packages[""] = {
     ...(existingPackages[""] ?? {}),
@@ -97,7 +101,12 @@ export async function writeLockfile(
       );
     }
   };
-  const populate = (location: string, key: string): void => {
+  const populate = (location: string, key: string, depth = 0): void => {
+    if (depth > 128 || placements.size > 100_000) {
+      throw lockMismatch(
+        "npm layout nesting limit exceeded for cyclic multi-version graph",
+      );
+    }
     const placed = placements.get(location);
     if (placed !== undefined) {
       if (placed !== key)
@@ -193,9 +202,14 @@ export async function writeLockfile(
         populate(
           `${base ? `${base}/` : ""}node_modules/${edge.name}`,
           edge.target,
+          depth + 1,
         );
       } else {
-        populate(`${location}/node_modules/${edge.name}`, edge.target);
+        populate(
+          `${location}/node_modules/${edge.name}`,
+          edge.target,
+          depth + 1,
+        );
       }
     }
   };
@@ -205,27 +219,33 @@ export async function writeLockfile(
   for (const root of options.resolution.roots) {
     const location = `node_modules/${root.name}`;
     placements.delete(location);
-    populate(location, root.target);
+    populate(location, root.target, 0);
   }
-  const sortedPackages: Record<string, Record<string, unknown>> = {};
+  const sortedPackages = Object.create(null) as Record<
+    string,
+    Record<string, unknown>
+  >;
   for (const location of Object.keys(packages).sort()) {
     const entry = packages[location];
     if (entry !== undefined) sortedPackages[location] = entry;
   }
 
-  const nodes: Record<string, ZyrkLockNode> = {};
+  const nodes = Object.create(null) as Record<string, ZyrkLockNode>;
   for (const node of [...options.resolution.nodes].sort((a, b) =>
     compareStrings(a.key, b.key),
   )) {
-    const edges: Record<string, string> = {};
-    const edgeKinds: Record<string, "prod" | "optional" | "peer"> = {};
+    const edges = Object.create(null) as Record<string, string>;
+    const edgeKinds = Object.create(null) as Record<
+      string,
+      "prod" | "optional" | "peer"
+    >;
     for (const edge of [...node.edges].sort((a, b) =>
       compareStrings(a.name, b.name),
     )) {
       edges[edge.name] = edge.target;
       edgeKinds[edge.name] = edge.kind;
     }
-    const peers: Record<string, string | null> = {};
+    const peers = Object.create(null) as Record<string, string | null>;
     for (const binding of [...node.peerBindings].sort((a, b) =>
       compareStrings(a.name, b.name),
     )) {
@@ -250,7 +270,7 @@ export async function writeLockfile(
         .sort(),
     };
   }
-  const rootMap: Record<string, string> = {};
+  const rootMap = Object.create(null) as Record<string, string>;
   for (const root of [...options.resolution.roots].sort((a, b) =>
     compareStrings(a.name, b.name),
   )) {
@@ -259,7 +279,7 @@ export async function writeLockfile(
   const extension: ZyrkLockExtension = {
     version: ZYRK_LOCK_EXTENSION_VERSION,
     resolver: ZYRK_RESOLVER_POLICY,
-    platformPolicy: "portable-optional/1",
+    platformPolicy: ZYRK_PLATFORM_POLICY,
     contextCanonicalization: CONTEXT_CANONICALIZATION_VERSION,
     manifest: options.fingerprints.manifest,
     scripts: options.fingerprints.scripts,
@@ -283,7 +303,10 @@ export async function writeLockfile(
       key === "requires" ||
       key === "packages" ||
       key === "dependencies" ||
-      key === "zyrk"
+      key === "zyrk" ||
+      key === "__proto__" ||
+      key === "constructor" ||
+      key === "prototype"
     ) {
       continue;
     }

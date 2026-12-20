@@ -807,7 +807,7 @@ export function expectedIntegrityFromDist(
   dist: PackumentDist,
 ): string | undefined {
   if (typeof dist.integrity === "string" && dist.integrity.trim() !== "") {
-    return canonicalStrongSri(dist.integrity);
+    return canonicalStrongSri(dist.integrity) ?? dist.integrity.trim();
   }
   if (typeof dist.shasum === "string" && /^[0-9a-f]{40}$/i.test(dist.shasum)) {
     return `sha1-${base64FromHex(dist.shasum.toLowerCase())}`;

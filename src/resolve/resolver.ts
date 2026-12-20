@@ -29,7 +29,9 @@ import {
   type PackumentVersion,
 } from "../fetch/registry.ts";
 import { sha512Hex, sourceIdOf } from "../util/hash.ts";
+import { isCanonicalStrongSri } from "../util/integrity.ts";
 import { canonicalJson } from "../util/json.ts";
+import { cleanUrl } from "../install/lock.ts";
 import {
   createRootOverrides,
   type OverridePolicy,
@@ -103,7 +105,10 @@ export type ResolutionOmission = {
   parent: string;
 };
 
+let cachedHostPlatform: RuntimePlatform | undefined;
+
 export function currentPlatform(): RuntimePlatform {
+  if (cachedHostPlatform !== undefined) return { ...cachedHostPlatform };
   const result: RuntimePlatform = { os: process.platform, cpu: process.arch };
   if (process.platform === "linux") {
     const report = process.report.getReport() as {
@@ -112,11 +117,12 @@ export function currentPlatform(): RuntimePlatform {
     };
     if (report.header?.glibcVersionRuntime) result.libc = "glibc";
     else if (
-      report.sharedObjects?.some((file) => /(?:ld-musl|libc.musl)/.test(file))
+      report.sharedObjects?.some((file) => /(?:ld-musl|libc\.musl)/.test(file))
     )
       result.libc = "musl";
   }
-  return result;
+  cachedHostPlatform = result;
+  return { ...result };
 }
 
 /**
@@ -159,7 +165,7 @@ async function resolveWithState(
     children: [],
     overrideContext: state.overrides.root,
   };
-  state.warm(options.requirements);
+  state.warm(options.requirements, state.overrides.root);
   const seenRoots = new Set<string>();
   for (const requirement of [...options.requirements].sort((a, b) =>
     compareStrings(a.name, b.name),
@@ -304,20 +310,34 @@ class ResolverState {
   private readonly warmed = new Set<string>();
   private warmActive = 0;
   private readonly warmWaiting: Array<() => void> = [];
+  private readonly warmTimers = new Set<ReturnType<typeof setTimeout>>();
   private warmStopped = false;
 
-  warm(deps: Iterable<{ name: string; spec: string }>): void {
+  warm(
+    deps: Iterable<{ name: string; spec: string }>,
+    overrideContext: OverrideContext = this.overrides.root,
+  ): void {
     for (const dep of deps) {
-      const key = `${dep.name}\0${dep.spec}`;
-      if (this.warmStopped || this.warmed.has(key)) continue;
+      if (this.warmStopped || this.warmed.size >= this.limits.maxNodes) return;
+      const override = this.overrides.select(
+        overrideContext,
+        dep.name,
+        dep.spec,
+      );
+      const effectiveSpec =
+        overrideContext === this.overrides.root ? dep.spec : override.spec;
+      const key = `${dep.name}\0${effectiveSpec}\0${override.context.id}`;
+      if (this.warmed.has(key)) continue;
       this.warmed.add(key);
       const run = (): void => {
         if (this.warmStopped) return;
         this.warmActive++;
-        void this.warmOne(dep).finally(() => {
-          this.warmActive--;
-          this.warmWaiting.shift()?.();
-        });
+        void this.warmOne(dep.name, effectiveSpec, override.context).finally(
+          () => {
+            this.warmActive--;
+            this.warmWaiting.shift()?.();
+          },
+        );
       };
       if (this.warmActive < WARM_CONCURRENCY) run();
       else this.warmWaiting.push(run);
@@ -327,16 +347,19 @@ class ResolverState {
   stopWarming(): void {
     this.warmStopped = true;
     this.warmWaiting.length = 0;
+    for (const timer of this.warmTimers) clearTimeout(timer);
+    this.warmTimers.clear();
   }
 
-  private async warmOne(dep: { name: string; spec: string }): Promise<void> {
+  private async warmOne(
+    name: string,
+    spec: string,
+    overrideContext: OverrideContext,
+  ): Promise<void> {
     try {
       if (Date.now() >= this.expires) return;
-      const { entry } = await selectVersion(
-        this,
-        parseRequirement(dep.name, dep.spec),
-      );
-      this.warm(regularDepsOf(entry));
+      const { entry } = await selectVersion(this, parseRequirement(name, spec));
+      this.warm(regularDepsOf(entry), overrideContext);
     } catch {
       // Warming is advisory. The walk makes the same requests itself and
       // reports every real failure, including ones the cache remembers.
@@ -354,11 +377,16 @@ class ResolverState {
         () => reject(budgetError("resolution deadline exceeded")),
         Math.max(1, this.expires - Date.now()),
       );
+      timer.unref?.();
+      this.warmTimers.add(timer);
     });
     const pending = Promise.race([
       this.provider.packument(name),
       deadline,
-    ]).finally(() => clearTimeout(timer));
+    ]).finally(() => {
+      clearTimeout(timer);
+      this.warmTimers.delete(timer);
+    });
     this.packuments.set(name, pending);
     return pending;
   }
@@ -374,11 +402,16 @@ class ResolverState {
         () => reject(budgetError("resolution deadline exceeded")),
         Math.max(1, this.expires - Date.now()),
       );
+      timer.unref?.();
+      this.warmTimers.add(timer);
     });
     const pending = Promise.race([
       this.provider.versionManifest!(name, version),
       deadline,
-    ]).finally(() => clearTimeout(timer));
+    ]).finally(() => {
+      clearTimeout(timer);
+      this.warmTimers.delete(timer);
+    });
     this.versionManifests.set(key, pending);
     return pending;
   }
@@ -439,14 +472,25 @@ class ResolverState {
     const { version, entry } = await selectVersion(this, req);
     this.checkPlatform(req.realName, entry);
     const integrity = expectedIntegrityFromDist(entry.dist);
-    if (integrity === undefined) {
+    if (integrity === undefined || !isCanonicalStrongSri(integrity)) {
       throw new ZyrkError(
         "ZYRK_INTEGRITY_FAILED",
-        `registry metadata for ${req.realName}@${version} carries no integrity digest`,
+        `registry metadata for ${req.realName}@${version} carries no strong integrity digest`,
         {
           detail: { name: req.realName, version },
           remedy:
-            "strict policy rejects unpinned archives; configure the origin-verification policy explicitly to accept and pin one",
+            "strict policy rejects unpinned or weak-only archives; configure a package version that publishes a sha256/sha384/sha512 integrity digest",
+        },
+      );
+    }
+    if (!cleanUrl(entry.dist.tarball)) {
+      throw new ZyrkError(
+        "ZYRK_RESOLUTION_FAILED",
+        `registry metadata for ${req.realName}@${version} carries an invalid tarball URL`,
+        {
+          detail: { name: req.realName, version },
+          remedy:
+            "tarball URLs must be credential-free http(s) URLs without query strings or fragments",
         },
       );
     }
@@ -495,7 +539,7 @@ class ResolverState {
     };
     const childChain = [...chain, parentFrame];
     const deps = regularDepsOf(entry);
-    this.warm(deps);
+    this.warm(deps, override.context);
     for (const dep of deps) {
       const child = await this.buildChild(
         selfFrame,
@@ -618,33 +662,40 @@ class ResolverState {
     }
     const existing = perOcc.get(spec.name);
     if (existing !== undefined) return existing;
-    const override = this.overrides.select(
-      occ.overrideContext,
-      spec.name,
-      spec.range,
-    );
-    const req = parseRequirement(spec.name, override.spec);
+    // spec.range was already resolved through occ.overrideContext when peerSpecs were built.
+    const req = parseRequirement(spec.name, spec.range);
     const { version, entry } = await selectVersion(this, {
       realName: req.realName,
       targetSpec: req.targetSpec,
       targetKind: req.targetKind,
     });
     const integrity = expectedIntegrityFromDist(entry.dist);
-    if (integrity === undefined) {
+    if (integrity === undefined || !isCanonicalStrongSri(integrity)) {
       throw new ZyrkError(
         "ZYRK_INTEGRITY_FAILED",
-        `registry metadata for ${req.realName}@${version} carries no integrity digest`,
+        `registry metadata for ${req.realName}@${version} carries no strong integrity digest`,
         {
           detail: { name: req.realName, version },
           remedy:
-            "strict policy rejects unpinned archives; configure the origin-verification policy explicitly to accept and pin one",
+            "strict policy rejects unpinned or weak-only archives; configure a package version that publishes a sha256/sha384/sha512 integrity digest",
+        },
+      );
+    }
+    if (!cleanUrl(entry.dist.tarball)) {
+      throw new ZyrkError(
+        "ZYRK_RESOLUTION_FAILED",
+        `registry metadata for ${req.realName}@${version} carries an invalid tarball URL`,
+        {
+          detail: { name: req.realName, version },
+          remedy:
+            "tarball URLs must be credential-free http(s) URLs without query strings or fragments",
         },
       );
     }
     this.checkPlatform(req.realName, entry);
     this.checkBudget(occ.chain.length + 1, true);
     const fresh: Occurrence = {
-      overrideContext: override.context,
+      overrideContext: occ.overrideContext,
       name: req.realName,
       version,
       entry,
@@ -652,7 +703,7 @@ class ResolverState {
       children: [],
       peerSpecs: peerSpecsOf(entry).map((peer) => ({
         ...peer,
-        range: this.overrides.select(override.context, peer.name, peer.range)
+        range: this.overrides.select(occ.overrideContext, peer.name, peer.range)
           .spec,
       })),
       peerBindings: new Map(),
@@ -662,7 +713,7 @@ class ResolverState {
     this.occurrences.push(fresh);
     const selfFrame = this.frameOf(fresh);
     const deps = regularDepsOf(entry);
-    this.warm(deps);
+    this.warm(deps, occ.overrideContext);
     for (const dep of deps) {
       const child = await this.buildChild(
         selfFrame,
@@ -817,7 +868,9 @@ async function selectVersion(
     });
   switch (req.targetKind) {
     case "exact": {
-      const entry = packument.versions[req.targetSpec];
+      const entry = Object.hasOwn(packument.versions, req.targetSpec)
+        ? packument.versions[req.targetSpec]
+        : undefined;
       if (entry === undefined) {
         throw fail(
           `registry has no version ${req.targetSpec} of ${req.realName}`,
@@ -827,14 +880,18 @@ async function selectVersion(
       return { version: req.targetSpec, entry };
     }
     case "tag": {
-      const target = packument.distTags[req.targetSpec];
-      if (target === undefined) {
+      const target = Object.hasOwn(packument.distTags, req.targetSpec)
+        ? packument.distTags[req.targetSpec]
+        : undefined;
+      if (typeof target !== "string") {
         throw fail(
           `registry has no dist-tag ${req.targetSpec} for ${req.realName}`,
           "check the tag name or use an exact version",
         );
       }
-      const entry = packument.versions[target];
+      const entry = Object.hasOwn(packument.versions, target)
+        ? packument.versions[target]
+        : undefined;
       if (entry === undefined) {
         throw fail(
           `dist-tag ${req.targetSpec} of ${req.realName} points at missing version ${target}`,
@@ -854,7 +911,9 @@ async function selectVersion(
           "relax the range or check which versions the registry publishes",
         );
       }
-      const entry = packument.versions[version];
+      const entry = Object.hasOwn(packument.versions, version)
+        ? packument.versions[version]
+        : undefined;
       if (entry === undefined)
         throw internal(`selected version ${version} vanished`);
       return { version, entry };
@@ -961,11 +1020,12 @@ function expandPeerBindings(
     const bound = occ.peerBindings.get(spec.name);
     if (bound === undefined)
       throw internal(`unbound peer ${spec.name} at finalization`);
+    const label = `peer:${spec.name}`;
     if (bound === null) {
-      parts.push([spec.name, "absent"]);
+      parts.push([label, "absent"]);
     } else if (visiting.has(bound)) {
       parts.push([
-        spec.name,
+        label,
         [
           "ref",
           bound.overrideContext.id
@@ -975,7 +1035,7 @@ function expandPeerBindings(
       ]);
     } else {
       parts.push([
-        spec.name,
+        label,
         [
           "node",
           bound.overrideContext.id
@@ -986,7 +1046,59 @@ function expandPeerBindings(
       ]);
     }
   }
+  const nonPeerChildren = occ.children
+    .filter((link) => link.kind !== "peer")
+    .sort((a, b) => compareStrings(a.edgeName, b.edgeName));
+  for (const link of nonPeerChildren) {
+    check(visiting.size);
+    const child = link.child;
+    if (child.peerSpecs.length === 0 && !child.overrideContext.id) continue;
+    const label = `dep:${link.edgeName}`;
+    if (visiting.has(child)) {
+      parts.push([
+        label,
+        [
+          "ref",
+          child.overrideContext.id
+            ? [`${child.name}@${child.version}`, child.overrideContext.id]
+            : `${child.name}@${child.version}`,
+        ],
+      ]);
+    } else {
+      const childExpansion = expandPeerBindings(
+        child,
+        new Set([...visiting, child]),
+        check,
+      );
+      if (Array.isArray(childExpansion) && childExpansion.length > 0) {
+        parts.push([
+          label,
+          [
+            "node",
+            child.overrideContext.id
+              ? [`${child.name}@${child.version}`, child.overrideContext.id]
+              : `${child.name}@${child.version}`,
+            childExpansion,
+          ],
+        ]);
+      }
+    }
+  }
   return parts;
+}
+
+function normalizeMergeEdges(
+  occ: Occurrence,
+  keys: Map<Occurrence, string>,
+): Array<[string, string | undefined]> {
+  const byName = new Map<string, string | undefined>();
+  for (const link of occ.children) {
+    const target = keys.get(link.child);
+    if (!byName.has(link.edgeName) || link.kind !== "peer") {
+      byName.set(link.edgeName, target);
+    }
+  }
+  return [...byName.entries()].sort((a, b) => compareStrings(a[0], b[0]));
 }
 
 function assertMergeable(
@@ -1008,12 +1120,8 @@ function assertMergeable(
       },
     );
   }
-  const edgesA = canonicalJson(
-    a.children.map((link) => [link.edgeName, keys.get(link.child)]),
-  );
-  const edgesB = canonicalJson(
-    b.children.map((link) => [link.edgeName, keys.get(link.child)]),
-  );
+  const edgesA = canonicalJson(normalizeMergeEdges(a, keys));
+  const edgesB = canonicalJson(normalizeMergeEdges(b, keys));
   if (edgesA !== edgesB) {
     throw internal(
       `same occurrence key with different edges for ${a.name}@${a.version}`,
@@ -1151,18 +1259,23 @@ function regularDepsOf(
   return deps;
 }
 
+const BIN_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
 function normalizeBin(
   name: string,
   bin: PackumentVersion["bin"],
 ): Record<string, string> {
+  const out = Object.create(null) as Record<string, string>;
   if (typeof bin === "string") {
     const short = name.startsWith("@") ? (name.split("/")[1] ?? name) : name;
-    return { [short]: bin };
+    if (BIN_NAME_RE.test(short)) out[short] = bin;
+    return out;
   }
-  if (typeof bin !== "object" || bin === null) return {};
-  const out: Record<string, string> = {};
+  if (typeof bin !== "object" || bin === null) return out;
   for (const [binName, target] of Object.entries(bin)) {
-    if (typeof target === "string") out[binName] = target;
+    if (typeof target === "string" && BIN_NAME_RE.test(binName)) {
+      out[binName] = target;
+    }
   }
   return out;
 }

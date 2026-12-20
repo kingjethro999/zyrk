@@ -13,9 +13,11 @@ import { ZyrkError } from "../errors.ts";
 import { isErrno, pathExists } from "../util/fsx.ts";
 import {
   ZYRK_LOCK_EXTENSION_VERSION,
+  ZYRK_PLATFORM_POLICY,
   type NpmLockDoc,
   type ZyrkLockExtension,
 } from "./types.ts";
+import { packageName } from "../install/lock.ts";
 
 export type ReadLockResult = {
   path: string;
@@ -54,12 +56,87 @@ export async function readLockfile(
     if (extension?.version === 1 && extension.platformPolicy === undefined) {
       // Validate old metadata without treating a platform-pruned graph as portable.
       const checked = structuredClone(parsed) as NpmLockDoc;
-      checked.zyrk!.platformPolicy = "portable-optional/1";
+      checked.zyrk!.platformPolicy = ZYRK_PLATFORM_POLICY;
       validateLockDoc(checked, lockPath);
       return { path: lockPath, doc: parsed as NpmLockDoc };
     }
   }
   return { path: lockPath, doc: validateLockDoc(parsed, lockPath) };
+}
+
+function isValidPackageLocation(location: string): boolean {
+  if (location === "") return true;
+  if (
+    location.includes("\0") ||
+    location.includes("\\") ||
+    location.startsWith("/") ||
+    location.endsWith("/")
+  ) {
+    return false;
+  }
+  let prefix = "";
+  let modulesRest: string | undefined;
+  if (location.startsWith("node_modules/")) {
+    modulesRest = location.slice("node_modules/".length);
+  } else {
+    const marker = location.indexOf("/node_modules/");
+    if (marker === -1) {
+      prefix = location;
+    } else {
+      prefix = location.slice(0, marker);
+      modulesRest = location.slice(marker + "/node_modules/".length);
+    }
+  }
+  if (prefix !== "") {
+    const prefixParts = prefix.split("/");
+    if (
+      prefixParts.some(
+        (part) =>
+          part === "" ||
+          part === "." ||
+          part === ".." ||
+          part === "node_modules" ||
+          part.includes(":") ||
+          part === "__proto__" ||
+          part === "constructor" ||
+          part === "prototype",
+      )
+    ) {
+      return false;
+    }
+  }
+  if (modulesRest !== undefined) {
+    const segments = modulesRest.split("/node_modules/");
+    if (!segments.every((segment) => packageName(segment))) return false;
+  }
+  return true;
+}
+
+function assertNoForbiddenKeys(
+  value: unknown,
+  bad: (why: string) => ZyrkError,
+  seen = new WeakSet<object>(),
+  depth = 0,
+): void {
+  if (depth > 128) throw bad("lockfile nesting exceeds depth limit");
+  if (value === null || typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoForbiddenKeys(item, bad, seen, depth + 1);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      throw bad(`forbidden object key ${key}`);
+    }
+    assertNoForbiddenKeys(
+      (value as Record<string, unknown>)[key],
+      bad,
+      seen,
+      depth + 1,
+    );
+  }
 }
 
 export function validateLockDoc(doc: unknown, label: string): NpmLockDoc {
@@ -75,6 +152,7 @@ export function validateLockDoc(doc: unknown, label: string): NpmLockDoc {
     );
   if (typeof doc !== "object" || doc === null || Array.isArray(doc))
     throw bad("not an object");
+  assertNoForbiddenKeys(doc, bad);
   const record = doc as Record<string, unknown>;
   if (
     record["lockfileVersion"] !== undefined &&
@@ -108,6 +186,9 @@ export function validateLockDoc(doc: unknown, label: string): NpmLockDoc {
     for (const [location, entry] of Object.entries(
       record["packages"] as Record<string, unknown>,
     )) {
+      if (!isValidPackageLocation(location)) {
+        throw bad(`packages location ${location} is not valid`);
+      }
       if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
         throw bad(`packages entry ${location} is not an object`);
       }
@@ -118,8 +199,37 @@ export function validateLockDoc(doc: unknown, label: string): NpmLockDoc {
     return doc as NpmLockDoc;
   }
   assertPortableLockMetadata(doc);
-  if (record["zyrk"] !== undefined) validateExtension(record["zyrk"], label);
-  if (record["zyrk"] !== undefined) lockedGraph(doc as NpmLockDoc);
+  if (record["zyrk"] !== undefined) {
+    validateExtension(record["zyrk"], label);
+    const graph = lockedGraph(doc as NpmLockDoc);
+    if (record["packages"] !== undefined) {
+      const packages = record["packages"] as Record<
+        string,
+        Record<string, unknown>
+      >;
+      for (const [location, entry] of Object.entries(packages)) {
+        if (location === "") continue;
+        const matched = graph.nodes.some(
+          (node) =>
+            node.name === entry["name"] &&
+            node.version === entry["version"] &&
+            node.integrity === entry["integrity"] &&
+            node.tarballUrl === entry["resolved"],
+        );
+        if (!matched) {
+          throw new ZyrkError(
+            "ZYRK_LOCK_MISMATCH",
+            `lockfile ${label} packages entry ${location} disagrees with zyrk graph`,
+            {
+              detail: { path: label, location },
+              remedy:
+                "refresh the lockfile intentionally with zyrk install so npm packages and zyrk metadata agree",
+            },
+          );
+        }
+      }
+    }
+  }
   return doc as NpmLockDoc;
 }
 

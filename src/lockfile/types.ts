@@ -61,6 +61,8 @@ export type ZyrkLockExtension = {
   version: number;
   /** Resolver-policy version that produced this lock. */
   resolver: string;
+  /** Platform selection policy that produced this lock. */
+  platformPolicy?: string;
   /** Context canonicalization version (mirrors the store format marker). */
   contextCanonicalization: number;
   /** Fingerprint of the importer manifests this lock was written from. */

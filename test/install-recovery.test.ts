@@ -1,8 +1,20 @@
-import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  symlink,
+  chmod,
+  lstat,
+} from "node:fs/promises";
 import * as path from "node:path";
 import * as os from "node:os";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { recoverProjection } from "../src/project/projection.ts";
+import {
+  installMetadata,
+  installProjection,
+  recoverProjection,
+} from "../src/project/projection.ts";
 import { rmrfNoFollow, pathExists } from "../src/util/fsx.ts";
 let root: string;
 beforeEach(async () => {
@@ -74,4 +86,41 @@ it("rejects journal traversal before removing any filesystem entries", async () 
   await expect(recoverProjection(root)).rejects.toMatchObject({
     code: "ZYRK_STORE_CORRUPT",
   });
+});
+
+it("recovers pending journal before installMetadata writes new metadata", async () => {
+  await mkdir(path.join(root, "node_modules/.zyrk"), { recursive: true });
+  await writeFile(
+    path.join(root, "node_modules/.zyrk/install-state.json"),
+    JSON.stringify({ generationId }),
+  );
+  await journal(false, false);
+  await installMetadata(root, [
+    { name: "package.json", contents: '{"name":"updated"}\n' },
+  ]);
+  expect(await readFile(path.join(root, "package-lock.json"), "utf8")).toBe(
+    "new-lock",
+  );
+  expect(await readFile(path.join(root, "package.json"), "utf8")).toBe(
+    '{"name":"updated"}\n',
+  );
+  expect(await pathExists(path.join(root, ".zyrk-local/journal.jsonl"))).toBe(
+    false,
+  );
+});
+
+it("wraps symlinked non-executable js bins instead of trusting symlink mode bits", async () => {
+  const pkgDir = path.join(root, "store-pkg");
+  await mkdir(pkgDir);
+  const cliFile = path.join(pkgDir, "cli.js");
+  await writeFile(cliFile, "console.log('hi')\n");
+  await chmod(cliFile, 0o644);
+  const cliLink = path.join(pkgDir, "cli-link.js");
+  await symlink(cliFile, cliLink);
+  await installProjection(root, [{ name: "demo", linkTarget: pkgDir }], {
+    bins: { demo: cliLink },
+  });
+  const binPath = path.join(root, "node_modules/.bin/demo");
+  expect((await lstat(binPath)).isFile()).toBe(true);
+  expect(await readFile(binPath, "utf8")).toContain("#!/bin/sh");
 });

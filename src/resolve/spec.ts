@@ -10,6 +10,7 @@
 import npa from "npm-package-arg";
 import { SemVer } from "semver";
 import { ZyrkError } from "../errors.ts";
+import { packageName } from "../install/lock.ts";
 
 export type RequirementKind = "exact" | "range" | "tag" | "alias";
 
@@ -45,6 +46,16 @@ export function parseRequirement(
   edgeName: string,
   spec: string,
 ): ParsedRequirement {
+  if (!packageName(edgeName)) {
+    throw new ZyrkError(
+      "ZYRK_RESOLUTION_FAILED",
+      `invalid package name "${edgeName}"`,
+      {
+        detail: { edgeName, spec },
+        remedy: "use a valid lowercase npm package name",
+      },
+    );
+  }
   let parsed: ReturnType<typeof npa>;
   try {
     parsed = npa(spec === "" ? edgeName : `${edgeName}@${spec}`);
@@ -86,7 +97,20 @@ export function parseRequirement(
         // npm accepts = and v prefixes for exact versions. SemVer.format()
         // omits build metadata, so append it explicitly for registry lookup.
         targetSpec: (() => {
-          const version = new SemVer(parsed.fetchSpec.replace(/^[=v\s]+/, ""));
+          let version: SemVer;
+          try {
+            version = new SemVer(parsed.fetchSpec.replace(/^[=v\s]+/, ""));
+          } catch (error) {
+            throw new ZyrkError(
+              "ZYRK_RESOLUTION_FAILED",
+              `invalid exact version in "${edgeName}@${spec}"`,
+              {
+                detail: { edgeName, spec },
+                remedy: "use a strict semver version such as 1.2.3",
+                cause: error,
+              },
+            );
+          }
           return (
             version.version +
             (version.build.length ? `+${version.build.join(".")}` : "")

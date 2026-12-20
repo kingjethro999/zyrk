@@ -579,3 +579,52 @@ it("places parent peers beside their consumer even when a child requested the sa
   expect(doc.packages?.["node_modules/host"]?.version).toBe("1.0.0");
   expect(doc.packages?.["node_modules/app/node_modules/host"]).toBeUndefined();
 });
+
+it("rejects v1 lockfiles where packages entries disagree with zyrk nodes", async () => {
+  const original = await writeLockfile({
+    path: path.join(dir, "split-brain-base.json"),
+    name: "demo",
+    version: "1.0.0",
+    manifestDeps: { app: "1.0.0" },
+    resolution: appResolution(),
+    fingerprints: FINGERPRINTS,
+  });
+  const bad = structuredClone(original);
+  bad.packages!["node_modules/app"]!.version = "9.9.9";
+  const badPath = path.join(dir, "split-brain.json");
+  await writeFile(badPath, JSON.stringify(bad));
+  await expect(readLockfile(badPath)).rejects.toMatchObject({
+    code: "ZYRK_LOCK_MISMATCH",
+  });
+});
+
+it("rejects forbidden prototype keys in lockfiles", async () => {
+  const badPath = path.join(dir, "proto.json");
+  await writeFile(
+    badPath,
+    '{"name":"demo","lockfileVersion":3,"packages":{"":{"name":"demo"},"__proto__":{"polluted":true}}}',
+  );
+  await expect(readLockfile(badPath)).rejects.toMatchObject({
+    code: "ZYRK_MANIFEST_INVALID",
+  });
+});
+
+it("guards writeLockfile against unbounded cyclic placement depth", async () => {
+  const a = node({ key: "pkg@1.0.0", name: "pkg", version: "1.0.0" });
+  const b = node({ key: "pkg@2.0.0", name: "pkg", version: "2.0.0" });
+  a.edges = [{ name: "pkg", target: b.key, kind: "prod", spec: "2.0.0" }];
+  b.edges = [{ name: "pkg", target: a.key, kind: "prod", spec: "1.0.0" }];
+  await expect(
+    writeLockfile({
+      path: path.join(dir, "cycle.json"),
+      name: "demo",
+      version: "1.0.0",
+      manifestDeps: { pkg: "1.0.0" },
+      resolution: {
+        nodes: [a, b],
+        roots: [{ name: "pkg", target: a.key }],
+      },
+      fingerprints: FINGERPRINTS,
+    }),
+  ).rejects.toMatchObject({ code: "ZYRK_LOCK_MISMATCH" });
+});

@@ -169,3 +169,21 @@ it("preserves nested override rule order while dependency declaration order stay
     manifestFingerprint({ dependencies: { b: "2", a: "1" } }),
   );
 });
+
+it("preserves parent spec for scoped overrides without a dot self rule", () => {
+  const policy = createRootOverrides({
+    overrides: { parent: { child: "2.0.0" } },
+  });
+  const selected = policy.select(policy.root, "parent", "^1.0.0");
+  expect(selected.spec).toBe("^1.0.0");
+  expect(selected.context).not.toBe(policy.root);
+  expect(policy.select(selected.context, "child", "^1.0.0").spec).toBe("2.0.0");
+});
+
+it("matches and preserves npm alias wrappers when applying overrides", () => {
+  const policy = createRootOverrides({
+    overrides: { real: "2.0.0" },
+  });
+  const selected = policy.select(policy.root, "aliased", "npm:real@^1.0.0");
+  expect(selected.spec).toBe("npm:real@2.0.0");
+});

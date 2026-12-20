@@ -3,7 +3,6 @@ import {
   discoverWorkspaces,
 } from "../install/workspaces.ts";
 import { readWorkspaceLock } from "../install/workspace-lock.ts";
-import { currentPlatform } from "../resolve/resolver.ts";
 import { loadProjectPatches } from "./patch.ts";
 import { sha512Hex } from "../util/hash.ts";
 import { canonicalJson } from "../util/json.ts";
@@ -171,7 +170,6 @@ export async function runMaintenanceCommand(options: {
       registry: options.registry.origin,
       registries: options.registry.scopedRegistries,
       linker: "shared",
-      platform: currentPlatform(),
       ...(object(manifest.zyrk) && Array.isArray(manifest.zyrk.mutablePackages)
         ? { mutablePackages: manifest.zyrk.mutablePackages as string[] }
         : {}),

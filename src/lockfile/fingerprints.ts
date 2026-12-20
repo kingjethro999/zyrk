@@ -31,12 +31,16 @@ export type ManifestDeclaration = {
 
 /** npm evaluates sibling override rules in declaration order. Preserve that
  * order inside canonical JSON instead of sorting the policy's object keys. */
-function orderedOverridePolicy(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(orderedOverridePolicy);
+function orderedOverridePolicy(value: unknown, depth = 0): unknown {
+  if (depth > 128) {
+    throw new Error("override policy exceeds maximum nesting depth");
+  }
+  if (Array.isArray(value))
+    return value.map((item) => orderedOverridePolicy(item, depth + 1));
   if (value && typeof value === "object")
     return Object.entries(value).map(([key, rule]) => [
       key,
-      orderedOverridePolicy(rule),
+      orderedOverridePolicy(rule, depth + 1),
     ]);
   return value;
 }
@@ -51,12 +55,12 @@ export function manifestFingerprint(manifest: ManifestDeclaration): string {
   ] as const) {
     const entries = manifest[group];
     if (entries === undefined) continue;
-    const sorted: Record<string, string> = {};
+    const sorted = Object.create(null) as Record<string, string>;
     for (const name of Object.keys(entries).sort()) {
       const spec = entries[name];
       if (typeof spec === "string") sorted[name] = spec;
     }
-    normalized[group] = sorted;
+    if (Object.keys(sorted).length > 0) normalized[group] = sorted;
   }
   return fingerprintOf({
     groups: normalized,
@@ -84,7 +88,6 @@ export type ResolutionConfig = {
   linker: "shared" | "local";
   patches?: string;
   mutablePackages?: readonly string[];
-  platform?: { os: string; cpu: string; libc?: string };
 };
 
 export function configFingerprint(config: ResolutionConfig): string {

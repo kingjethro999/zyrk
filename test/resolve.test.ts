@@ -714,3 +714,95 @@ describe("metadata warming", () => {
     ).rejects.toThrow(/ghost/);
   });
 });
+
+describe("resolver security and key stability", () => {
+  it("rejects weak sha1-only integrity digests with ZYRK_INTEGRITY_FAILED", async () => {
+    const doc: Packument = {
+      name: "weak",
+      distTags: { latest: "1.0.0" },
+      versions: {
+        "1.0.0": {
+          name: "weak",
+          version: "1.0.0",
+          dist: {
+            tarball: "https://registry.example.com/weak/-/weak-1.0.0.tgz",
+            integrity: `sha1-${createHash("sha1").update("weak@1.0.0").digest("base64")}`,
+          },
+        },
+      },
+    };
+    const provider = new FakeProvider([["weak", doc]]);
+    await expect(
+      resolveRequirements({
+        provider,
+        requirements: [{ name: "weak", spec: "1.0.0" }],
+      }),
+    ).rejects.toMatchObject({ code: "ZYRK_INTEGRITY_FAILED" });
+  });
+
+  it("rejects dist-tags inherited from Object.prototype", async () => {
+    const doc: Packument = {
+      name: "tagged",
+      distTags: {},
+      versions: {
+        "1.0.0": versionEntry("tagged", { version: "1.0.0" }),
+      },
+    };
+    const provider = new FakeProvider([["tagged", doc]]);
+    await expect(
+      resolveRequirements({
+        provider,
+        requirements: [{ name: "tagged", spec: "toString" }],
+      }),
+    ).rejects.toMatchObject({ code: "ZYRK_RESOLUTION_FAILED" });
+  });
+
+  it("distinguishes peer-bearing parents whose peer-bearing child binds different peers", async () => {
+    const docs: Array<[string, Packument]> = [
+      [
+        "host",
+        packumentOf("host", [{ version: "1.0.0" }, { version: "2.0.0" }]),
+      ],
+      [
+        "child",
+        packumentOf("child", [{ version: "1.0.0", peerDeps: { host: "*" } }]),
+      ],
+      [
+        "mid",
+        packumentOf("mid", [
+          {
+            version: "1.0.0",
+            deps: { child: "1.0.0" },
+            peerDeps: { other: "*" },
+            peerMeta: { other: { optional: true } },
+          },
+        ]),
+      ],
+      [
+        "wrap1",
+        packumentOf("wrap1", [
+          { version: "1.0.0", deps: { host: "1.0.0", mid: "1.0.0" } },
+        ]),
+      ],
+      [
+        "wrap2",
+        packumentOf("wrap2", [
+          { version: "1.0.0", deps: { host: "2.0.0", mid: "1.0.0" } },
+        ]),
+      ],
+      [
+        "app",
+        packumentOf("app", [
+          { version: "1.0.0", deps: { wrap1: "1.0.0", wrap2: "1.0.0" } },
+        ]),
+      ],
+    ];
+    const graph = await resolveRequirements({
+      provider: new FakeProvider(docs),
+      requirements: [{ name: "app", spec: "1.0.0" }],
+    });
+    const mids = graph.nodes.filter((n) => n.name === "mid");
+    expect(mids.length).toBe(2);
+    expect(mids[0]!.key).not.toBe(mids[1]!.key);
+  });
+});

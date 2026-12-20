@@ -37,7 +37,6 @@ import { ZyrkError, type ErrorCode } from "../errors.ts";
 import { renderCommandOutput } from "../cli/terminal.ts";
 import { lockedGraph } from "../install/lock.ts";
 import { loadProjectPatches } from "./patch.ts";
-import { currentPlatform } from "../resolve/resolver.ts";
 import { openStoreDb } from "../store/db.ts";
 import { validateLockDoc, assertFrozenCompatible } from "../lockfile/read.ts";
 import {
@@ -268,7 +267,6 @@ export async function runDeployCommand(
         config: configFingerprint({
           ...registryConfig,
           linker: "shared",
-          platform: currentPlatform(),
           ...(Array.isArray(policy.mutablePackages)
             ? { mutablePackages: policy.mutablePackages as string[] }
             : {}),
@@ -1340,7 +1338,6 @@ async function exportWorkspace(
     const expected = configFingerprint({
       ...registryConfig,
       linker: "shared",
-      platform: currentPlatform(),
       ...(Array.isArray(policy.mutablePackages)
         ? { mutablePackages: policy.mutablePackages as string[] }
         : {}),
