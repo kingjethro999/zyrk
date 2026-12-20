@@ -1,11 +1,11 @@
 import {
   mkdir,
+  open,
   rmdir,
   link,
   readFile,
   rename,
   rm,
-  writeFile,
 } from "node:fs/promises";
 import * as path from "node:path";
 import { ZyrkError } from "../errors.ts";
@@ -77,7 +77,8 @@ export async function acquireLock(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   for (;;) {
-    const unlock = await guard(lockPath, timeoutMs);
+    const remainingMs = Math.max(0, timeoutMs - (Date.now() - startedAt));
+    const unlock = await guard(lockPath, remainingMs);
     let observed: LockRecord | null;
     try {
       const record = makeRecord(options.name);
@@ -121,13 +122,26 @@ function makeRecord(name: string): LockRecord {
   };
 }
 
+async function writePrivateTemp(
+  tempPath: string,
+  record: LockRecord,
+): Promise<void> {
+  const handle = await open(tempPath, "wx", 0o600);
+  try {
+    await handle.writeFile(`${JSON.stringify(record)}\n`);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
 async function tryCreate(
   lockPath: string,
   record: LockRecord,
 ): Promise<boolean> {
   const temp = randomTempName(path.dirname(lockPath), path.basename(lockPath));
-  await writeFile(temp, `${JSON.stringify(record)}\n`, { mode: 0o600 });
   try {
+    await writePrivateTemp(temp, record);
     await link(temp, lockPath);
     return true;
   } catch (error) {
@@ -173,16 +187,13 @@ export async function readLockRecord(
     }
     return {
       v: 1,
-      name: typeof parsed.name === "string" ? parsed.name : "unknown",
+      name: parsed.name,
       ownerId: parsed.ownerId,
       pid: parsed.pid,
-      startId: typeof parsed.startId === "string" ? parsed.startId : null,
-      hostname:
-        typeof parsed.hostname === "string" ? parsed.hostname : "unknown",
-      acquiredAt:
-        typeof parsed.acquiredAt === "string" ? parsed.acquiredAt : "",
-      heartbeatAt:
-        typeof parsed.heartbeatAt === "string" ? parsed.heartbeatAt : "",
+      startId: parsed.startId,
+      hostname: parsed.hostname,
+      acquiredAt: parsed.acquiredAt,
+      heartbeatAt: parsed.heartbeatAt,
     };
   } catch {
     return null;
@@ -254,8 +265,12 @@ function makeHandle(lockPath: string, record: LockRecord): LockHandle {
           path.dirname(lockPath),
           path.basename(lockPath),
         );
-        await writeFile(temp, `${JSON.stringify(updated)}\n`, { mode: 0o600 });
-        await rename(temp, lockPath);
+        try {
+          await writePrivateTemp(temp, updated);
+          await rename(temp, lockPath);
+        } finally {
+          await rm(temp, { force: true }).catch(() => {});
+        }
       } finally {
         await unlock();
       }

@@ -180,7 +180,10 @@ export async function fetchAndCommitSource(
   // ---- 2. Download to transaction staging with bounded size ----
   const tarballDir = path.join(txn.dir, "tarballs");
   await ensureDirWithMode(tarballDir, 0o700);
-  const tarballPath = path.join(tarballDir, `${sanitizeLabel(label)}.tgz`);
+  const tarballPath = path.join(
+    tarballDir,
+    `${sanitizeLabel(label)}-${randomId("tb1_", 8)}.tgz`,
+  );
 
   const extractDir = path.join(txn.dir, "extract", randomId("x1_", 8));
   let completed = false;
@@ -208,28 +211,17 @@ export async function fetchAndCommitSource(
     // ---- 3. Safe extraction into transaction-owned staging ----
     await ensureDirWithMode(extractDir, 0o700);
 
-    let extraction;
-    try {
-      extraction = await extractTarball({
-        tarballPath,
-        destDir: extractDir,
-        ...(options.operation === undefined
-          ? {}
-          : {
-              signal: options.operation.signal,
-              onExpandedBytes: options.operation.consumeExpandedBytes,
-            }),
-        ...(options.limits === undefined ? {} : { limits: options.limits }),
-      });
-    } catch (error) {
-      if (
-        error instanceof ZyrkError &&
-        error.code === "ZYRK_EXTRACTION_UNSAFE"
-      ) {
-        throw error;
-      }
-      throw error;
-    }
+    const extraction = await extractTarball({
+      tarballPath,
+      destDir: extractDir,
+      ...(options.operation === undefined
+        ? {}
+        : {
+            signal: options.operation.signal,
+            onExpandedBytes: options.operation.consumeExpandedBytes,
+          }),
+      ...(options.limits === undefined ? {} : { limits: options.limits }),
+    });
 
     for (const observation of extraction.observations) {
       options.logger?.warn(`${label}: ${observation}`);
@@ -249,11 +241,7 @@ export async function fetchAndCommitSource(
       ...(options.logger === undefined ? {} : { logger: options.logger }),
     });
 
-    // ---- 5. Tarball hygiene: remove after verified commit by default ----
-    if (options.keepTarball !== true) {
-      await rm(tarballPath, { force: true });
-    }
-
+    // ---- 5. Tarball hygiene: remove in finally unless keepTarball is set ----
     options.logger?.info(
       `fetched ${label}: ${committed.fileCount} files, ${committed.logicalBytes} bytes logical, ${download.bytes} bytes archive`,
     );
@@ -276,10 +264,11 @@ export async function fetchAndCommitSource(
   }
 }
 
-/** Filesystem-safe label for staging paths; never used as an identity. */
+/** Filesystem-safe label prefix for staging paths; never used as an identity. */
 function sanitizeLabel(label: string): string {
   return label
     .replaceAll("/", "+")
     .replaceAll("@", "at-")
-    .replaceAll(/[^A-Za-z0-9._+-]/g, "_");
+    .replaceAll(/[^A-Za-z0-9._+-]/g, "_")
+    .slice(0, 120);
 }

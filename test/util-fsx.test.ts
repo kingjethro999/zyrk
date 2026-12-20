@@ -4,13 +4,19 @@ import {
   mkdtemp,
   readFile,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { pathExists, rmrfNoFollow } from "../src/util/fsx.ts";
+import {
+  ensureDirWithMode,
+  pathExists,
+  rmrfNoFollow,
+  writeFileAtomic,
+} from "../src/util/fsx.ts";
 
 let root: string;
 
@@ -75,5 +81,26 @@ describe("rmrfNoFollow", () => {
     await expect(
       rmrfNoFollow(path.join(root, "ghost")),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("ensureDirWithMode and writeFileAtomic", () => {
+  it("refuses a symlink or file target in ensureDirWithMode", async () => {
+    const realDir = path.join(root, "real");
+    const link = path.join(root, "link-dir");
+    await mkdir(realDir, { mode: 0o755 });
+    await symlink(realDir, link);
+    await expect(ensureDirWithMode(link, 0o700)).rejects.toThrow(/symlink/i);
+    const file = path.join(root, "plain-file");
+    await writeFile(file, "x");
+    await expect(ensureDirWithMode(file, 0o700)).rejects.toThrow(
+      /non-directory/i,
+    );
+  });
+
+  it("applies the explicit mode in writeFileAtomic even under permissive umask", async () => {
+    const target = path.join(root, "secret.json");
+    await writeFileAtomic(target, "{}", { mode: 0o600 });
+    expect((await stat(target)).mode & 0o777).toBe(0o600);
   });
 });

@@ -1,6 +1,7 @@
+import { stat } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { pathExists } from "../util/fsx.ts";
+import { isErrno } from "../util/fsx.ts";
 
 /**
  * Platform placement (SPEC 7.1) and store root resolution.
@@ -30,9 +31,18 @@ export function platformPaths(
   home: string = os.homedir(),
 ): PlatformPaths {
   if (platform === "win32") {
+    const localRaw = env["LOCALAPPDATA"];
+    const appRaw = env["APPDATA"];
     const localAppData =
-      env["LOCALAPPDATA"] ?? path.join(home, "AppData", "Local");
-    const appData = env["APPDATA"] ?? path.join(home, "AppData", "Roaming");
+      localRaw !== undefined &&
+      localRaw !== "" &&
+      path.win32.isAbsolute(localRaw)
+        ? localRaw
+        : path.join(home, "AppData", "Local");
+    const appData =
+      appRaw !== undefined && appRaw !== "" && path.win32.isAbsolute(appRaw)
+        ? appRaw
+        : path.join(home, "AppData", "Roaming");
     return {
       storeRoot: path.join(localAppData, "zyrk", "store", "v1"),
       configFile: path.join(appData, "zyrk", "config.json"),
@@ -45,13 +55,15 @@ export function platformPaths(
       configFile: path.join(support, "zyrk", "config.json"),
     };
   }
+  const dataRaw = env["XDG_DATA_HOME"];
+  const configRaw = env["XDG_CONFIG_HOME"];
   const dataHome =
-    env["XDG_DATA_HOME"] !== undefined && env["XDG_DATA_HOME"] !== ""
-      ? env["XDG_DATA_HOME"]
+    dataRaw !== undefined && dataRaw !== "" && path.isAbsolute(dataRaw)
+      ? dataRaw
       : path.join(home, ".local", "share");
   const configHome =
-    env["XDG_CONFIG_HOME"] !== undefined && env["XDG_CONFIG_HOME"] !== ""
-      ? env["XDG_CONFIG_HOME"]
+    configRaw !== undefined && configRaw !== "" && path.isAbsolute(configRaw)
+      ? configRaw
       : path.join(home, ".config");
   return {
     storeRoot: path.join(dataHome, "zyrk", "store", "v1"),
@@ -109,8 +121,11 @@ export async function findProjectBoundary(
 ): Promise<string | null> {
   let current = path.resolve(startDir);
   for (;;) {
-    if (await pathExists(path.join(current, "package.json"))) {
-      return current;
+    try {
+      const info = await stat(path.join(current, "package.json"));
+      if (info.isFile()) return current;
+    } catch (error) {
+      if (!isErrno(error, "ENOENT") && !isErrno(error, "ENOTDIR")) throw error;
     }
     const parent = path.dirname(current);
     if (parent === current) return null;

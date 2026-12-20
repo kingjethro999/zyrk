@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
 /**
  * Version constants that participate in on-disk formats.
  *
@@ -12,7 +16,24 @@
  *   dependency-context identity (SPEC 9.4).
  * - RESOLVER_POLICY_VERSION participates in the lockfile (SPEC 14.2).
  */
-export const CLI_VERSION = "0.0.0";
+function readPackageVersion(): string {
+  try {
+    const root = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+    );
+    const pkg = JSON.parse(
+      readFileSync(path.join(root, "package.json"), "utf8"),
+    ) as { version?: unknown };
+    return typeof pkg.version === "string" && pkg.version !== ""
+      ? pkg.version
+      : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+export const CLI_VERSION = readPackageVersion();
 
 export const STORE_FORMAT_VERSION = 1;
 

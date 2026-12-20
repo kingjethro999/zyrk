@@ -5,22 +5,30 @@
  */
 
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
-  // key=value pairs common in registry configuration and URLs
+  // key=value pairs common in registry configuration and URLs (supports optional
+  // whitespace around '=' and quoted values without mangling benign `key=`).
   [
-    /((?:_authToken|_auth|_password|password|token|secret|key)=)([^&\s"']+)/gi,
+    /((?:_authToken|_auth|_password|password|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|private[_-]?key|secret[_-]?key|access[_-]?key|passphrase|credential|token|secret)\s*=\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^&\s"']+)/gi,
     "$1***",
   ],
-  // Quoted fields in rendered JSON or configuration snippets.
+  // Quoted fields in rendered JSON or configuration snippets, including scoped
+  // npmrc keys like "//registry.npmjs.org/:_authToken".
   [
-    /(["'](?:_authToken|_auth|_password|password|token|secret|authorization|cookie)["']\s*:\s*["'])[^"']*(["'])/gi,
+    /(["'](?:[^"']*:)?(?:_authToken|_auth|_password|password|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|apiKey|private[_-]?key|privateKey|passphrase|credential|jwt|token|secret|authorization|cookie|x-api-key|x-auth-token)["']\s*:\s*["'])(?:\\.|[^"'\\])*(["'])/gi,
     "$1***$2",
   ],
-  [/((?:authorization|cookie|set-cookie)\s*:\s*)[^\r\n]+/gi, "$1***"],
+  [
+    /((?:authorization|cookie|set-cookie|x-api-key|x-auth-token)\s*:\s*)[^\r\n]+/gi,
+    "$1***",
+  ],
   // npm tokens
   [/\bnpm_[A-Za-z0-9]{20,}\b/g, "npm_***"],
+  // JWTs
+  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "***"],
   // Authorization header values and bare bearer tokens
-  [/(Bearer)\s+[A-Za-z0-9._~+/-]+=*/gi, "$1 ***"],
-  [/\b(gh[pousr]_[A-Za-z0-9]{20,})/g, "***"],
+  [/\b(Bearer)\s+[A-Za-z0-9._~+/%:-]+=*/gi, "$1 ***"],
+  // GitHub classic & fine-grained PATs
+  [/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "***"],
 ];
 
 /** Safe ordinary diagnostics: URLs are never a channel for auth or signed queries. */
@@ -61,11 +69,13 @@ export function sanitizeDiagnostic(
   seen.add(value);
   if (Array.isArray(value))
     return value.map((entry) => sanitizeDiagnostic(entry, seen));
-  const safe: Record<string, unknown> = {};
+  const safe = Object.create(null) as Record<string, unknown>;
   for (const [key, entry] of Object.entries(value)) {
     if (key === "cause" || key === "stack") continue;
+    if (key === "__proto__" || key === "constructor" || key === "prototype")
+      continue;
     safe[redactSecrets(key)] =
-      /(?:authorization|cookie|password|token|secret|(?:^|_)auth$|privatekey)/i.test(
+      /(?:authorization|cookie|password|token|secret|(?:^|_)auth$|private[_-]?key|api[_-]?key|x-api-key|x-auth-token|credential|passphrase|\bjwt\b)/i.test(
         key,
       )
         ? "***"

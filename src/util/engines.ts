@@ -5,8 +5,8 @@ export function normalizeEngineConstraints(
   value: unknown,
   invalid: () => never,
 ): Record<string, string> {
+  const engines = Object.create(null) as Record<string, string>;
   if (Array.isArray(value)) {
-    const engines: Record<string, string> = {};
     for (const item of value) {
       const match =
         typeof item === "string"
@@ -22,11 +22,18 @@ export function normalizeEngineConstraints(
     }
     return engines;
   }
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    Object.values(value).some((item) => typeof item !== "string")
-  )
-    return invalid();
-  return value as Record<string, string>;
+  if (typeof value !== "object" || value === null) return invalid();
+  for (const [key, item] of Object.entries(value)) {
+    if (
+      key === "__proto__" ||
+      key === "constructor" ||
+      key === "prototype" ||
+      typeof item !== "string" ||
+      validRange(item) === null
+    ) {
+      return invalid();
+    }
+    engines[key] = item;
+  }
+  return engines;
 }

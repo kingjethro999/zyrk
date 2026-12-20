@@ -87,6 +87,8 @@ it.each(
     [12],
     ["node >=1", "node >=2"],
     { node: 12 },
+    { node: "not a range" },
+    JSON.parse('{"__proto__":"1.0.0"}'),
     null,
   ].map((engines) => ({ engines })),
 )(

@@ -36,9 +36,28 @@ export async function ensureDirWithMode(
   // Existing directories keep their permissions: silently "repairing" the
   // mode of a directory someone pointed at would mask unsafe ownership that
   // safety checks must reject instead (S02).
-  if (await pathExists(target)) return;
+  let existing: Stats | undefined;
+  try {
+    existing = await fs.lstat(target);
+  } catch (error) {
+    if (!isErrno(error, "ENOENT")) throw error;
+  }
+  if (existing !== undefined) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new Error(
+        `refusing to use non-directory or symlink path: ${target}`,
+      );
+    }
+    return;
+  }
   await fs.mkdir(target, { recursive: true, mode });
   if (process.platform !== "win32") {
+    const after = await fs.lstat(target);
+    if (after.isSymbolicLink() || !after.isDirectory()) {
+      throw new Error(
+        `refusing to chmod non-directory or symlink path: ${target}`,
+      );
+    }
     await fs.chmod(target, mode);
   }
 }
@@ -65,6 +84,9 @@ export async function writeFileAtomic(
   try {
     handle = await fs.open(temp, "wx", mode);
     await handle.writeFile(data);
+    if (options.mode !== undefined && process.platform !== "win32") {
+      await handle.chmod(mode);
+    }
     await handle.sync();
     await handle.close();
     handle = undefined;
@@ -116,7 +138,25 @@ export async function rmrfNoFollow(target: string): Promise<void> {
 }
 
 async function removeDirTree(dir: string): Promise<void> {
-  await fs.chmod(dir, 0o700);
+  let dirStat: Stats;
+  try {
+    dirStat = await fs.lstat(dir);
+  } catch (error) {
+    if (isErrno(error, "ENOENT")) return;
+    throw error;
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    await fs.rm(dir, { force: true });
+    return;
+  }
+  if (process.platform !== "win32") {
+    try {
+      await fs.chmod(dir, 0o700);
+    } catch (error) {
+      if (isErrno(error, "ENOENT")) return;
+      throw error;
+    }
+  }
   let names: string[];
   try {
     names = await fs.readdir(dir);
@@ -145,32 +185,6 @@ async function removeDirTree(dir: string): Promise<void> {
 export async function readJsonFile<T = unknown>(target: string): Promise<T> {
   const text = await fs.readFile(target, "utf8");
   return JSON.parse(text) as T;
-}
-
-export type FileIdentity = { dev: bigint; ino: bigint };
-
-/** Filesystem identity of a path (device + inode), following symlinks. */
-export async function fileIdentity(target: string): Promise<FileIdentity> {
-  const stat = await fs.stat(target, { bigint: true });
-  return { dev: stat.dev, ino: stat.ino };
-}
-
-/** Duplicate content by reflink when the filesystem supports it. */
-export async function tryReflink(src: string, dest: string): Promise<boolean> {
-  try {
-    await fs.copyFile(src, dest, fsConstants.COPYFILE_FICLONE_FORCE);
-    return true;
-  } catch (error) {
-    if (
-      isErrno(error, "ENOTSUP") ||
-      isErrno(error, "EXDEV") ||
-      isErrno(error, "EINVAL") ||
-      isErrno(error, "EPERM")
-    ) {
-      return false;
-    }
-    throw error;
-  }
 }
 
 /**
@@ -215,7 +229,7 @@ export async function probeCapabilities(
   projectDir: string,
 ): Promise<CapabilityProbe> {
   const probeBase = path.join(storeDir, `.probe-${randomId("", 8)}`);
-  await mkdirp(probeBase);
+  await ensureDirWithMode(probeBase, 0o700);
   try {
     return {
       hardlink: await probeHardlink(probeBase, projectDir),

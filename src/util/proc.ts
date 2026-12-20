@@ -1,6 +1,7 @@
 import { constants as osConstants } from "node:os";
 import { readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
+import { StringDecoder } from "node:string_decoder";
 
 /**
  * Process identity for locks and leases: PID plus a start-time discriminator,
@@ -19,6 +20,24 @@ export type ProcessIdentity = {
 };
 
 let cachedSelfStartId: string | null | undefined;
+let cachedBootId: string | null | undefined;
+
+function readBootIdSync(): string | null {
+  if (process.platform !== "linux") return null;
+  if (cachedBootId !== undefined) return cachedBootId;
+  try {
+    const raw = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    cachedBootId = raw === "" ? null : raw;
+  } catch {
+    cachedBootId = null;
+  }
+  return cachedBootId;
+}
+
+function formatStartId(starttime: string): string {
+  const bootId = readBootIdSync();
+  return bootId === null ? starttime : `${bootId}:${starttime}`;
+}
 
 export function currentProcessIdentity(): ProcessIdentity {
   if (cachedSelfStartId === undefined) {
@@ -33,7 +52,8 @@ export async function readProcessStartId(pid: number): Promise<string | null> {
   }
   try {
     const text = await fs.readFile(`/proc/${pid}/stat`, "utf8");
-    return parseStatStartId(text);
+    const starttime = parseStatStartId(text);
+    return starttime === null ? null : formatStartId(starttime);
   } catch {
     return null;
   }
@@ -42,7 +62,10 @@ export async function readProcessStartId(pid: number): Promise<string | null> {
 function readStartIdSync(pid: number): string | null {
   if (process.platform !== "linux") return null;
   try {
-    return parseStatStartId(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    const starttime = parseStatStartId(
+      readFileSync(`/proc/${pid}/stat`, "utf8"),
+    );
+    return starttime === null ? null : formatStartId(starttime);
   } catch {
     return null;
   }
@@ -97,15 +120,19 @@ export async function isProcessAlive(
   }
 
   // No /proc available (or process gone): fall back to kill(pid, 0).
+  // Fail conservatively: if the PID exists and we cannot verify startId,
+  // treat it as alive rather than risking reaping a live owner/lease.
   try {
     process.kill(pid, 0);
-    return startId === null;
+    return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     // EPERM: exists but owned by someone else -> alive, cannot verify startId.
-    return code === "EPERM" && startId === null;
+    return code === "EPERM";
   }
 }
+
+const DEFAULT_MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
 
 /** Supervise one POSIX process group through targeted wrapper cancellation.
  * Descendants which deliberately detach cannot be controlled by this helper.
@@ -118,6 +145,7 @@ export async function superviseChild(
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     capture?: boolean;
+    maxCaptureBytes?: number;
     escalationMs?: number;
     stdout?: { write(chunk: string): unknown };
     stderr?: { write(chunk: string): unknown };
@@ -125,6 +153,7 @@ export async function superviseChild(
   } = {},
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const { spawn } = await import("node:child_process");
+  const maxCaptureBytes = options.maxCaptureBytes ?? DEFAULT_MAX_CAPTURE_BYTES;
   return new Promise((resolve, reject) => {
     const grouped = process.platform !== "win32";
     const child = spawn(command, [...args], {
@@ -144,6 +173,10 @@ export async function superviseChild(
     let startupFailure: Error | undefined;
     let stdout = "";
     let stderr = "";
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const outDecoder = new StringDecoder("utf8");
+    const errDecoder = new StringDecoder("utf8");
     let cancelled: NodeJS.Signals | null = null;
     let escalation: ReturnType<typeof setTimeout> | undefined;
     const send = (signal: NodeJS.Signals): void => {
@@ -180,12 +213,26 @@ export async function superviseChild(
     process.on("SIGINT", interrupt);
     process.on("SIGHUP", hangup);
     child.stdout?.on("data", (chunk: Buffer) => {
-      if (options.capture === true) stdout += chunk.toString();
-      options.stdout?.write(chunk.toString());
+      const text = outDecoder.write(chunk);
+      if (options.capture === true && stdoutBytes < maxCaptureBytes) {
+        const remaining = maxCaptureBytes - stdoutBytes;
+        const slice =
+          chunk.byteLength <= remaining ? text : text.slice(0, remaining);
+        stdout += slice;
+        stdoutBytes += Math.min(chunk.byteLength, remaining);
+      }
+      options.stdout?.write(text);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      if (options.capture === true) stderr += chunk.toString();
-      options.stderr?.write(chunk.toString());
+      const text = errDecoder.write(chunk);
+      if (options.capture === true && stderrBytes < maxCaptureBytes) {
+        const remaining = maxCaptureBytes - stderrBytes;
+        const slice =
+          chunk.byteLength <= remaining ? text : text.slice(0, remaining);
+        stderr += slice;
+        stderrBytes += Math.min(chunk.byteLength, remaining);
+      }
+      options.stderr?.write(text);
     });
     child.once("spawn", () => {
       if (child.pid === undefined) return;
@@ -202,6 +249,18 @@ export async function superviseChild(
       reject(error);
     });
     child.once("close", (code, signal) => {
+      const outTail = outDecoder.end();
+      const errTail = errDecoder.end();
+      if (outTail !== "") {
+        if (options.capture === true && stdoutBytes < maxCaptureBytes)
+          stdout += outTail;
+        options.stdout?.write(outTail);
+      }
+      if (errTail !== "") {
+        if (options.capture === true && stderrBytes < maxCaptureBytes)
+          stderr += errTail;
+        options.stderr?.write(errTail);
+      }
       // Kill lingering members before callers remove the temporary environment.
       if (cancelled !== null) send("SIGKILL");
       cleanup();

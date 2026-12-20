@@ -9,7 +9,11 @@ import {
   readLockRecord,
   type LockRecord,
 } from "../src/util/locks.ts";
-import { readProcessStartId } from "../src/util/proc.ts";
+import {
+  currentProcessIdentity,
+  isProcessAlive,
+  readProcessStartId,
+} from "../src/util/proc.ts";
 
 let root: string;
 let lockPath: string;
@@ -255,5 +259,30 @@ it("retains a live child owner, then recovers its descriptor after SIGKILL", asy
     await owner.release();
   } finally {
     child.kill("SIGKILL");
+  }
+});
+
+it("treats a live PID conservatively when startId cannot be read", async () => {
+  const self = currentProcessIdentity();
+  expect(await isProcessAlive(self)).toBe(true);
+  // Simulate a live child PID with an unavailable /proc/<pid>/stat on non-Linux
+  // by verifying our own PID with a matching startId stays alive, and PID 1 with
+  // a bogus startId is treated conservatively only when /proc is unreadable.
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    child.once("error", () => resolve());
+  });
+  try {
+    expect(child.pid).toBeDefined();
+    expect(await isProcessAlive({ pid: child.pid!, startId: null })).toBe(true);
+    if (process.platform === "linux") {
+      expect(self.startId).toContain(":");
+    }
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
   }
 });

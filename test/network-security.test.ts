@@ -1109,3 +1109,22 @@ test("project .npmrc rejects case-insensitive strict-ssl=FALSE", async () => {
     installRegistry({ cwd, env: { HOME: home }, version: "test" }),
   ).rejects.toMatchObject({ code: "ZYRK_POLICY_DENIED" });
 });
+
+test("redactSecrets covers quoted tokens, scoped npmrc JSON, fine-grained PATs, JWTs, and API key headers without mangling key=", () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123456";
+  const pat = "github_pat_" + "A1b2C3d4".repeat(4);
+  const sample = [
+    '_authToken = "FAKE_QUOTED_TOKEN"',
+    '"//registry.npmjs.org/:_authToken": "FAKE_SCOPED_JSON"',
+    "X-Api-Key: FAKE_API_HEADER",
+    `Bearer ${jwt}`,
+    pat,
+  ].join("\n");
+  const out = redactSecrets(sample);
+  expect(out).not.toContain("FAKE_QUOTED_TOKEN");
+  expect(out).not.toContain("FAKE_SCOPED_JSON");
+  expect(out).not.toContain("FAKE_API_HEADER");
+  expect(out).not.toContain(jwt);
+  expect(out).not.toContain(pat);
+  expect(redactSecrets("key=pkg-cache-entry")).toContain("key=pkg-cache-entry");
+});
