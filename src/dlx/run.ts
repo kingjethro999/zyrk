@@ -509,7 +509,8 @@ async function resolveBinScript(
   const relative = path.relative(pkgDir, script);
   if (
     relative === "" ||
-    relative.startsWith("..") ||
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
     path.isAbsolute(relative)
   ) {
     throw new ZyrkError(

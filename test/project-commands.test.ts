@@ -176,6 +176,11 @@ it("executes only installed local bins and forwards arguments without a shell", 
   await expect(run("exec", ["../alpha"])).rejects.toMatchObject({
     code: "ZYRK_USAGE",
   });
+  expect(await run("exec", ["alpha", "--", "after-sep"])).toBe(0);
+  expect(JSON.parse(stdout)).toEqual(["after-sep"]);
+  await expect(run("exec", ["--workspace=", "alpha"])).rejects.toMatchObject({
+    code: "ZYRK_USAGE",
+  });
 });
 it("propagates command exit status and child termination", async () => {
   expect(await run("run", ["fail"])).toBe(17);

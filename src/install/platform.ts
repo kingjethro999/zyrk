@@ -45,15 +45,15 @@ function compatible(node: Selection, platform: RuntimePlatform): boolean {
         [node.platform?.cpu, platform.cpu],
         [node.platform?.libc, platform.libc],
       ] as const
-    ).every(
-      ([list, actual]) =>
-        !list?.length ||
-        (!!actual &&
-          !list.includes(`!${actual}`) &&
-          (!list.some((v) => !v.startsWith("!")) ||
-            list.includes(actual) ||
-            list.includes("any"))),
-    ) &&
+    ).every(([list, actual]) => {
+      if (!list?.length) return true;
+      const hasPositive = list.some((v) => !v.startsWith("!"));
+      if (!actual) return list.includes("any") || !hasPositive;
+      return (
+        !list.includes(`!${actual}`) &&
+        (!hasPositive || list.includes(actual) || list.includes("any"))
+      );
+    }) &&
     (!node.engines?.node || satisfies(process.versions.node, node.engines.node))
   );
 }
@@ -82,7 +82,11 @@ function select<T extends Selection>(
     for (const node of nodes)
       if (
         viable.has(node.key) &&
-        node.edges.some((e) => !optional(node, e) && !viable.has(e.target))
+        node.edges.some((e) => {
+          if (!byKey.has(e.target))
+            throw lockMismatch("missing platform selection");
+          return !optional(node, e) && !viable.has(e.target);
+        })
       ) {
         viable.delete(node.key);
         changed = true;

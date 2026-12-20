@@ -652,16 +652,22 @@ export async function installProject(
           ? "devDependencies"
           : "dependencies";
       const declared = manifest[group]?.[parsed.name];
-      if (
-        declared !== undefined &&
-        parsed.type !== "alias" &&
-        (parsed.type === "tag" ||
-          parsed.type === "version" ||
-          parsed.rawSpec === "*")
-      )
-        manifest[group]![parsed.name] = options.saveExact
+      if (declared !== undefined) {
+        const range = options.saveExact
           ? selected.version
           : `^${selected.version}`;
+        if (parsed.type === "alias") {
+          const inner = parseRequirement(parsed.name, declared);
+          if (inner.targetKind === "tag" || inner.targetSpec === "*")
+            manifest[group]![parsed.name] = `npm:${selected.name}@${range}`;
+        } else if (
+          parsed.type === "tag" ||
+          parsed.type === "version" ||
+          parsed.rawSpec === "*"
+        ) {
+          manifest[group]![parsed.name] = range;
+        }
+      }
     }
     // Validate fresh and locked graphs identically, including URL credentials.
     for (const node of resolved.nodes) {

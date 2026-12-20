@@ -12,6 +12,7 @@ export function installedRegistryConfig(
     !!x && typeof x === "object" && !Array.isArray(x);
   const raw = state.registryConfig;
   if (raw === undefined) {
+    if (nodes.length === 0) return { registry: "https://registry.npmjs.org" };
     const origins = new Set(nodes.map((n) => n.origin));
     if (origins.size !== 1)
       throw lockMismatch(
@@ -24,16 +25,17 @@ export function installedRegistryConfig(
     Object.keys(raw).some((k) => !["registry", "registries"].includes(k)) ||
     typeof raw.registry !== "string" ||
     !cleanUrl(raw.registry) ||
-    !object(raw.registries) ||
-    Object.entries(raw.registries).some(
-      ([scope, url]) =>
-        !/^@[a-z0-9][a-z0-9._-]*$/.test(scope) ||
-        typeof url !== "string" ||
-        !cleanUrl(url),
-    )
+    (raw.registries !== undefined &&
+      (!object(raw.registries) ||
+        Object.entries(raw.registries).some(
+          ([scope, url]) =>
+            !/^@[a-z0-9][a-z0-9._-]*$/.test(scope) ||
+            typeof url !== "string" ||
+            !cleanUrl(url),
+        )))
   )
     throw lockMismatch("installed registry routing is malformed");
-  const registries = raw.registries as Record<string, string>;
+  const registries = (raw.registries ?? {}) as Record<string, string>;
   for (const node of nodes) {
     const expected = node.name.startsWith("@")
       ? (registries[node.name.slice(0, node.name.indexOf("/"))] ?? raw.registry)

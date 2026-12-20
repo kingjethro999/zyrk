@@ -150,8 +150,12 @@ export async function runStoreCommand(options: {
   if (options.command === "store" && action === "path" && args.length === 1)
     return { path: store.root };
   if (!store.initialized) {
-    if (action === "status") return { initialized: false };
-    if (options.command === "projects" && action === "list")
+    if (action === "status" && args.length === 1) return { initialized: false };
+    if (
+      options.command === "projects" &&
+      action === "list" &&
+      args.length === 1
+    )
       return { projects: [] };
     store.requireInitialized();
   }
@@ -223,7 +227,12 @@ async function listProjects(store: Store) {
       let reachability = "uncertain; retained";
       try {
         const state = (await json(
-          path.join(root.project, ".zyrk", "install-state.json"),
+          path.join(
+            root.project,
+            "node_modules",
+            ".zyrk",
+            "install-state.json",
+          ),
         )) as { projectId?: string };
         reachability =
           state.projectId === root.projectId
@@ -751,11 +760,14 @@ async function collect(store: Store, dryRun: boolean) {
   for (const item of items) {
     if (marked.has(item.relative) || reasons.length) continue;
     const first = prior[item.relative];
-    if (
-      first !== undefined &&
-      (!Number.isFinite(first) || first > now || first < 0)
-    )
+    if (first !== undefined && (!Number.isFinite(first) || first < 0))
       corrupt("GC grace timestamp");
+    if (first !== undefined && first > now) {
+      // Clock skew into the future is retained conservatively.
+      next[item.relative] = first;
+      graceRetained++;
+      continue;
+    }
     next[item.relative] = first ?? now;
     if (first !== undefined && now - first >= GRACE_MS) candidates.push(item);
     else graceRetained++;
@@ -813,7 +825,9 @@ async function collect(store: Store, dryRun: boolean) {
       await allocation(path.join(store.root, item.relative))
     ).logicalBytes;
   if (dryRun) return report;
-  await writeFileAtomic(marksFile, JSON.stringify(next), { mode: 0o600 });
+  if (reasons.length === 0) {
+    await writeFileAtomic(marksFile, JSON.stringify(next), { mode: 0o600 });
+  }
   const runId = randomId("gc1_");
   const trash = path.join(store.paths.trashDir, runId);
   await fs.mkdir(trash, { mode: 0o700 });

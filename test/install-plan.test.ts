@@ -196,3 +196,17 @@ it("add --plan previews the new dependency without touching files", async () => 
   expect(await lockText()).toBe(lockBefore);
   expect(await manifestText()).toBe(manifestBefore);
 });
+
+it("retains multiple versions per package name in computePackagesPlan", async () => {
+  const { computePackagesPlan } = await import("../src/install/plan.ts");
+  const diff = computePackagesPlan(
+    [
+      { name: "shared", version: "1.0.0" },
+      { name: "shared", version: "2.0.0" },
+    ],
+    [{ name: "shared", version: "2.0.0" }],
+  );
+  expect(diff.updated).toEqual([
+    { name: "shared", from: "1.0.0, 2.0.0", to: "2.0.0" },
+  ]);
+});

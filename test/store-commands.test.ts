@@ -231,4 +231,37 @@ describe("store commands", () => {
       code: "ZYRK_STORE_CORRUPT",
     });
   });
+  it("preserves GC marks when retention reasons exist and handles future timestamps conservatively", async () => {
+    const marksFile = path.join(
+      store.paths.metadataDir,
+      "gc-unreferenced.json",
+    );
+    const futureMark = Date.now() + 86_400_000;
+    await fs.writeFile(
+      marksFile,
+      JSON.stringify({ "sources/src1_future": futureMark }),
+    );
+    await fs.mkdir(path.join(store.paths.stagingDir, "pending"), {
+      recursive: true,
+    });
+    const held = (await run("gc")) as {
+      removed: number;
+      retentionReasons: string[];
+    };
+    expect(held.removed).toBe(0);
+    expect(held.retentionReasons.length).toBeGreaterThan(0);
+    expect(JSON.parse(await fs.readFile(marksFile, "utf8"))).toEqual({
+      "sources/src1_future": futureMark,
+    });
+    await fs.rm(path.join(store.paths.stagingDir, "pending"), {
+      recursive: true,
+      force: true,
+    });
+    const after = (await run("gc")) as {
+      removed: number;
+      candidates: unknown[];
+    };
+    expect(after.removed).toBe(0);
+    expect(after.candidates).toEqual([]);
+  });
 });

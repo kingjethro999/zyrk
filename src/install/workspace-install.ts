@@ -761,6 +761,28 @@ export async function installWorkspaceProject(
       builds.length && (options.ignoreScripts || skippedBuilds > 0)
         ? "intentionally-unbuilt"
         : "ready";
+    // The durable root exists before links publish; interrupted installs may retain an extra root.
+    const graphDigest = graphHash(sourceGraph);
+    await writeFileAtomic(
+      path.join(options.store.paths.graphsDir, `${graphDigest}.json`),
+      JSON.stringify(sourceGraph),
+      { mode: 0o600 },
+    );
+    await writeFileAtomic(
+      path.join(
+        options.store.paths.pinsDir,
+        `${projectId}-${graphDigest}.json`,
+      ),
+      JSON.stringify({
+        kind: "generation",
+        projectId,
+        project: root,
+        graph: graphDigest,
+        instances: [...shared.realizationDirByKey.values()],
+        sources: [...uniqueSources.keys()],
+      }),
+      { mode: 0o600 },
+    );
     registration = await registerGeneration({
       store: options.store,
       project: root,

@@ -187,12 +187,13 @@ async function load(project: string): Promise<{
     };
   }
   let doc;
+  let parsedGraph;
   try {
     doc = validateLockDoc(
       await json(path.join(project, "package-lock.json")),
       "project package-lock.json",
     );
-    lockedGraph(doc);
+    parsedGraph = lockedGraph(doc);
   } catch {
     throw fail(
       "ZYRK_LOCK_MISMATCH",
@@ -209,8 +210,8 @@ async function load(project: string): Promise<{
     );
   const graph = selectPlatformGraph(
     {
-      ...lockedGraph(doc),
-      roots: lockedGraph(doc).roots.filter((root) =>
+      ...parsedGraph,
+      roots: parsedGraph.roots.filter((root) =>
         state.direct.some((entry) => entry.name === root.name),
       ),
     },
@@ -294,7 +295,13 @@ export async function runProjectCommand(
       selectors.push(selector);
       consumed += 2;
     } else if (arg.startsWith("--workspace=")) {
-      selectors.push(arg.slice(12));
+      const selector = arg.slice(12);
+      if (!selector)
+        throw fail(
+          "ZYRK_USAGE",
+          "Select an exact workspace name or path after --workspace=.",
+        );
+      selectors.push(selector);
       consumed++;
     } else if (arg === "--recursive" || arg === "-r") {
       recursive = true;
@@ -328,22 +335,24 @@ export async function runProjectCommand(
         "ZYRK_STORE_CORRUPT",
         "Install the workspace before executing or inspecting its importers.",
       );
-    const outer = await acquireLock(
-      path.join(root, PROJECT_STATE_DIR, "project.lock"),
-      { name: "workspace operation" },
-    );
+    const executingOuter =
+      options.command === "run" || options.command === "exec";
+    const outer = executingOuter
+      ? undefined
+      : await acquireLock(path.join(root, PROJECT_STATE_DIR, "project.lock"), {
+          name: "workspace operation",
+        });
     try {
       const results: unknown[] = [];
       for (const member of selected) {
         let captured = "";
-        const inspecting =
-          options.command !== "run" && options.command !== "exec";
+        const inspecting = !executingOuter;
         const code = await runProjectCommand({
           ...options,
           cwd: member.directory,
           initialCwd: options.initialCwd ?? options.cwd,
           args: options.args.slice(consumed),
-          workspaceLockHeld: true,
+          workspaceLockHeld: !executingOuter,
           ...(options.json && inspecting
             ? {
                 stdout: {
@@ -371,7 +380,7 @@ export async function runProjectCommand(
         );
       return 0;
     } finally {
-      await outer.release();
+      await outer?.release();
     }
   }
   const boundary = await findProjectBoundary(options.cwd);
@@ -528,7 +537,7 @@ export async function runProjectCommand(
           "The selected executable is not installed locally; exec never fetches packages.",
         );
       }
-      args = options.args.slice(1);
+      args = options.args.slice(options.args[1] === "--" ? 2 : 1);
     }
     const env = {
       ...options.env,

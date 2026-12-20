@@ -89,32 +89,41 @@ export function computePackagesPlan(
   priorNodes: ReadonlyArray<{ name: string; version: string }>,
   resolvedNodes: ReadonlyArray<{ name: string; version: string }>,
 ): DependencyPlan["packages"] {
-  const priorMap = new Map<string, string>();
+  const priorMap = new Map<string, Set<string>>();
   for (const node of priorNodes) {
-    priorMap.set(node.name, node.version);
+    let versions = priorMap.get(node.name);
+    if (!versions) priorMap.set(node.name, (versions = new Set()));
+    versions.add(node.version);
   }
 
-  const resolvedMap = new Map<string, string>();
+  const resolvedMap = new Map<string, Set<string>>();
   for (const node of resolvedNodes) {
-    resolvedMap.set(node.name, node.version);
+    let versions = resolvedMap.get(node.name);
+    if (!versions) resolvedMap.set(node.name, (versions = new Set()));
+    versions.add(node.version);
   }
+
+  const formatVersions = (versions: ReadonlySet<string>): string =>
+    [...versions].sort().join(", ");
 
   const added: PackagePlanDiff[] = [];
   const updated: PackagePlanDiff[] = [];
   const removed: PackagePlanDiff[] = [];
 
-  for (const [name, to] of resolvedMap) {
-    const from = priorMap.get(name);
-    if (from === undefined) {
+  for (const [name, toSet] of resolvedMap) {
+    const fromSet = priorMap.get(name);
+    const to = formatVersions(toSet);
+    if (fromSet === undefined) {
       added.push({ name, to });
-    } else if (from !== to) {
-      updated.push({ name, from, to });
+    } else {
+      const from = formatVersions(fromSet);
+      if (from !== to) updated.push({ name, from, to });
     }
   }
 
-  for (const [name, from] of priorMap) {
+  for (const [name, fromSet] of priorMap) {
     if (!resolvedMap.has(name)) {
-      removed.push({ name, from });
+      removed.push({ name, from: formatVersions(fromSet) });
     }
   }
 

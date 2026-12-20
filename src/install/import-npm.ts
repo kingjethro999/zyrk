@@ -115,7 +115,7 @@ export function importNpmLock(
         integrity,
       }),
       tarballUrl: entry.resolved,
-      bin: {},
+      bin: Object.create(null) as Record<string, string>,
       platform: {},
       edges: [],
       peerBindings: [],
