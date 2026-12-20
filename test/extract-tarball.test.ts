@@ -8,9 +8,11 @@ import {
 } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ZyrkError } from "../src/errors.ts";
 import {
+  chaseSymlinkChain,
   DEFAULT_EXTRACTION_LIMITS,
   extractTarball,
   normalizeArchivePath,
@@ -508,4 +510,130 @@ it("rejects repeated metadata records for one entry", async () => {
       limits: { maxEntries: 1 },
     }),
   ).rejects.toThrow(/TAR_BAD_ARCHIVE|could not be parsed/);
+});
+
+describe("extractTarball: additional security hardening", () => {
+  it("rejects double-gzipped archives before tar can auto-decompress layer 2", async () => {
+    const doubleGzip = gzipSync(
+      craftTarGz([{ path: "package/a.txt", data: "nested" }]),
+    );
+    const tarballPath = await writeArchive(doubleGzip, "double.tgz");
+    await expectUnsafe(
+      () =>
+        extractTarball({
+          tarballPath,
+          destDir: path.join(workDir, "double"),
+        }),
+      "nested gzip",
+    );
+  });
+
+  it("rejects NFC/NFD Unicode collisions", async () => {
+    await expectUnsafe(
+      () =>
+        extract([
+          { path: "package/caf\u00e9.js", data: "nfc" },
+          { path: "package/cafe\u0301.js", data: "nfd" },
+        ]),
+      "case-folding collision",
+    );
+  });
+
+  it("rejects ancestor-vs-file collisions before writing", async () => {
+    await expectUnsafe(
+      () =>
+        extract([
+          { path: "package/a/b.txt", data: "x" },
+          { path: "package/a", data: "conflict" },
+        ]),
+      "collides with a non-directory entry",
+    );
+  });
+
+  it("rejects forward hard links whose target appears later", async () => {
+    await expectUnsafe(
+      () =>
+        extract([
+          {
+            path: "package/link.txt",
+            type: "hardlink",
+            link: "package/orig.txt",
+          },
+          { path: "package/orig.txt", data: "hello" },
+        ]),
+      "must appear before",
+    );
+  });
+
+  it("rejects symlink chains exceeding the hop limit instead of classifying them as cyclic", () => {
+    const symlinks = new Map<string, string>();
+    for (let i = 0; i <= 42; i += 1) {
+      symlinks.set(`h${i}`, `h${i + 1}`);
+    }
+    const result = chaseSymlinkChain("start", "h0", symlinks);
+    expect(result.cyclic).toBe(false);
+    expect(result.tooDeep).toBe(true);
+  });
+
+  it("does not count symlinks pointing to implicit parent directories as dangling", async () => {
+    const { result } = await extract([
+      { path: "package/lib/index.js", data: "x" },
+      { path: "package/to-lib", type: "symlink", link: "lib" },
+    ]);
+    expect(
+      result.outcomes.some((o) => o.startsWith("internal-dangling-symlinks")),
+    ).toBe(false);
+  });
+
+  it("enforces maxPathLength in UTF-8 bytes", () => {
+    const multiByte = "é".repeat(40); // 40 chars, 80 UTF-8 bytes
+    expect(() =>
+      normalizeArchivePath(multiByte, {
+        ...DEFAULT_EXTRACTION_LIMITS,
+        maxPathLength: 64,
+      }),
+    ).toThrow(/path longer than 64 bytes/);
+  });
+
+  it("rejects GNUDumpDir archive entries", async () => {
+    const header = craftTar([{ path: "package/dump", type: "dir" }]).subarray(
+      0,
+      512,
+    );
+    header[156] = "D".charCodeAt(0);
+    header.fill(0x20, 148, 156);
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148);
+    const tarballPath = await writeArchive(
+      Buffer.concat([header, Buffer.alloc(1024)]),
+      "gnudump.tar",
+    );
+    await expectUnsafe(
+      () =>
+        extractTarball({
+          tarballPath,
+          destDir: path.join(workDir, "gnudump"),
+        }),
+      "unsupported archive entry type",
+    );
+  });
+
+  it("rejects gzip bombs exceeding the decompression ratio bound", async () => {
+    // 2 MiB of zeros compresses to ~2 KB (> 1000x); craft a tar entry > 4 MiB
+    // so compressed ratio clearly exceeds 2000x while staying under maxTotalBytes.
+    const payload = Buffer.alloc(6 * 1024 * 1024, 0);
+    const tarballPath = await writeArchive(
+      craftTarGz([{ path: "package/zeros.bin", data: payload }]),
+      "bomb.tgz",
+    );
+    await expectUnsafe(
+      () =>
+        extractTarball({
+          tarballPath,
+          destDir: path.join(workDir, "bomb"),
+        }),
+      "decompression ratio",
+    );
+  });
 });

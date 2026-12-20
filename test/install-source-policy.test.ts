@@ -12,6 +12,7 @@ import { installProject } from "../src/install/run.ts";
 import { Store } from "../src/store/layout.ts";
 import { RegistryClient } from "../src/fetch/registry.ts";
 import { startStubRegistry } from "./helpers/registry-stub.ts";
+import { assertSupportedSourcePayload } from "../src/install/source-policy.ts";
 import { rmrfNoFollow } from "../src/util/fsx.ts";
 it("rejects bundled payloads that would shadow the selected graph and retains the old projection", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "zyrk-bundled-policy-"));
@@ -86,4 +87,21 @@ it("rejects bundled payloads that would shadow the selected graph and retains th
     await server.close();
     await rmrfNoFollow(root);
   }
+});
+
+it("rejects case-insensitive and nested node_modules payloads", () => {
+  expect(() =>
+    assertSupportedSourcePayload(
+      { name: "pkg", version: "1.0.0" },
+      { manifest: { entries: [{ path: "Node_Modules/hidden/index.js" }] } },
+    ),
+  ).toThrow(/bundled dependency payloads/);
+  expect(() =>
+    assertSupportedSourcePayload(
+      { name: "pkg", version: "1.0.0" },
+      {
+        manifest: { entries: [{ path: "dist/node_modules/hidden/index.js" }] },
+      },
+    ),
+  ).toThrow(/bundled dependency payloads/);
 });

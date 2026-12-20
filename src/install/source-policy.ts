@@ -5,9 +5,10 @@ export function assertSupportedSourcePayload(
   source: { manifest: { entries: readonly { path: string }[] } },
 ): void {
   if (
-    source.manifest.entries.some(
-      (entry) =>
-        entry.path === "node_modules" || entry.path.startsWith("node_modules/"),
+    source.manifest.entries.some((entry) =>
+      entry.path
+        .split("/")
+        .some((segment) => segment.toLowerCase() === "node_modules"),
     )
   )
     throw new ZyrkError(

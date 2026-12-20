@@ -2,7 +2,6 @@ import { Transform } from "node:stream";
 import { createGunzip } from "node:zlib";
 import { createReadStream } from "node:fs";
 import {
-  chmod,
   link as fsLink,
   lstat as fsLstat,
   mkdir as fsMkdir,
@@ -125,6 +124,7 @@ export async function extractTarball(options: {
   }
   await ensureDirWithMode(options.destDir, 0o700);
   const destRoot = path.resolve(options.destDir);
+  const deadlineMs = Date.now() + limits.maxDurationMs;
 
   // ---- Pass 1: validate and plan (writes nothing) ----
   const plans: EntryPlan[] = [];
@@ -136,6 +136,7 @@ export async function extractTarball(options: {
   await runParser(
     options.tarballPath,
     limits,
+    deadlineMs,
     options,
     async (entry, index) => {
       if (plans.length >= limits.maxEntries) {
@@ -242,6 +243,28 @@ export async function extractTarball(options: {
     }
   }
 
+  // Reject ancestor-vs-entry collisions (for example a file or symlink that
+  // shares a path with an ancestor directory of another entry) before Pass 2.
+  for (const plan of finalPlans) {
+    const segments = plan.effectivePath.split("/");
+    let ancestor = "";
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      ancestor = ancestor === "" ? segments[i]! : `${ancestor}/${segments[i]!}`;
+      const existing = effectiveByPath.get(ancestor);
+      if (existing === undefined || existing.type === "dir") continue;
+      if (existing.type === "symlink") {
+        throw unsafe(
+          `refusing to write through a symlink directory: ${ancestor}`,
+          { entryPath: plan.effectivePath, ancestor },
+        );
+      }
+      throw unsafe(
+        `an ancestor of ${JSON.stringify(plan.effectivePath)} collides with a non-directory entry ${JSON.stringify(ancestor)}`,
+        { entryPath: plan.effectivePath, ancestor },
+      );
+    }
+  }
+
   // Resolve hard-link targets against the extracted tree.
   for (const plan of finalPlans) {
     if (plan.type !== "hardlink") continue;
@@ -259,6 +282,15 @@ export async function extractTarball(options: {
     if (targetPlan === undefined || targetPlan.type !== "file") {
       throw unsafe(
         `hard link target is not an extracted regular file: ${plan.effectivePath} -> ${plan.linkpath}`,
+        {
+          entryPath: plan.effectivePath,
+          target: plan.linkpath,
+        },
+      );
+    }
+    if (targetPlan.index >= plan.index) {
+      throw unsafe(
+        `hard link target must appear before the link entry: ${plan.effectivePath} -> ${plan.linkpath}`,
         {
           entryPath: plan.effectivePath,
           target: plan.linkpath,
@@ -283,9 +315,17 @@ export async function extractTarball(options: {
         entryPath: plan.effectivePath,
       });
     }
-    if (target.length > limits.maxSymlinkTargetLength) {
+    if (target.includes("\0")) {
       throw unsafe(
-        `symlink target longer than ${limits.maxSymlinkTargetLength} characters: ${plan.effectivePath}`,
+        `symlink target contains a NUL byte: ${plan.effectivePath}`,
+        {
+          entryPath: plan.effectivePath,
+        },
+      );
+    }
+    if (Buffer.byteLength(target, "utf8") > limits.maxSymlinkTargetLength) {
+      throw unsafe(
+        `symlink target longer than ${limits.maxSymlinkTargetLength} bytes: ${plan.effectivePath}`,
         {
           entryPath: plan.effectivePath,
         },
@@ -331,6 +371,7 @@ export async function extractTarball(options: {
   await runParser(
     options.tarballPath,
     limits,
+    deadlineMs,
     options,
     async (entry, index) => {
       const plan = planByIndex.get(index);
@@ -346,6 +387,7 @@ export async function extractTarball(options: {
             rootRelative(destRoot, plan.effectivePath),
             destRoot,
             symlinks,
+            dirs,
           );
           dirs.add(plan.effectivePath);
           dirCount += 1;
@@ -358,11 +400,13 @@ export async function extractTarball(options: {
             rootRelative(destRoot, path.dirname(plan.effectivePath)),
             destRoot,
             symlinks,
+            dirs,
           );
           const observed = await writeEntryFile(
             entry,
             destRoot,
             plan.effectivePath,
+            plan.size,
           );
           if (observed.size !== plan.size) {
             await rm(observed.stagingPath, { force: true }).catch(() => {});
@@ -395,6 +439,7 @@ export async function extractTarball(options: {
             rootRelative(destRoot, path.dirname(plan.effectivePath)),
             destRoot,
             symlinks,
+            dirs,
           );
           await fsSymlink(target, rootRelative(destRoot, plan.effectivePath));
           symlinks.set(plan.effectivePath, target);
@@ -419,6 +464,7 @@ export async function extractTarball(options: {
             rootRelative(destRoot, path.dirname(plan.effectivePath)),
             destRoot,
             symlinks,
+            dirs,
           );
           const dest = rootRelative(destRoot, plan.effectivePath);
           try {
@@ -456,6 +502,15 @@ export async function extractTarball(options: {
         entryPath: linkPath,
         target,
       });
+    }
+    if (chased.tooDeep) {
+      throw unsafe(
+        `symlink chain exceeds ${MAX_CHASE_HOPS} hops: ${linkPath}`,
+        {
+          entryPath: linkPath,
+          target,
+        },
+      );
     }
     if (chased.cyclic) {
       cyclic += 1;
@@ -563,8 +618,8 @@ export function normalizeArchivePath(
     throw unsafe("path has no usable segments", { entryPath: rawInput });
   }
   const normalized = segments.join("/");
-  if (normalized.length > limits.maxPathLength) {
-    throw unsafe(`path longer than ${limits.maxPathLength} characters`, {
+  if (Buffer.byteLength(normalized, "utf8") > limits.maxPathLength) {
+    throw unsafe(`path longer than ${limits.maxPathLength} bytes`, {
       entryPath: rawInput,
     });
   }
@@ -628,7 +683,7 @@ function assertNoDuplicateRawPaths(plans: EntryPlan[]): void {
 }
 
 function casefold(value: string): string {
-  return value.toLowerCase();
+  return value.normalize("NFC").toLowerCase();
 }
 
 // ---------------------------------------------------------------------------
@@ -642,7 +697,6 @@ function planType(entry: EntryData): EntryPlan["type"] {
     case "ContiguousFile":
       return "file";
     case "Directory":
-    case "GNUDumpDir":
       return "dir";
     case "SymbolicLink":
       return "symlink";
@@ -680,6 +734,7 @@ async function ensureDirsFor(
   absDir: string,
   destRoot: string,
   symlinks: Map<string, string>,
+  dirs?: Set<string>,
 ): Promise<void> {
   if (absDir === destRoot) return;
   const relative = path.relative(destRoot, absDir);
@@ -693,6 +748,7 @@ async function ensureDirsFor(
         { entryPath: current },
       );
     }
+    dirs?.add(current);
   }
   try {
     await fsMkdir(absDir, { recursive: true, mode: 0o755 });
@@ -723,6 +779,7 @@ async function writeEntryFile(
   entry: ReadEntry,
   destRoot: string,
   relative: string,
+  expectedSize: number,
 ): Promise<{
   mode: ModeClass;
   size: number;
@@ -757,12 +814,36 @@ async function writeEntryFile(
         if (done) break;
         const buffer = Buffer.isBuffer(value) ? value : Buffer.from(value);
         size += buffer.length;
+        if (size > expectedSize) {
+          throw unsafe(
+            `file size exceeded declared length while extracting ${relative}`,
+            {
+              entryPath: relative,
+              declared: expectedSize,
+              actual: size,
+            },
+          );
+        }
         digest.update(buffer);
-        await handle.write(buffer);
+        let offset = 0;
+        while (offset < buffer.length) {
+          const { bytesWritten } = await handle.write(
+            buffer,
+            offset,
+            buffer.length - offset,
+          );
+          if (bytesWritten <= 0) {
+            throw unsafe(`short write while extracting ${relative}`, {
+              entryPath: relative,
+            });
+          }
+          offset += bytesWritten;
+        }
       }
     } finally {
       reader.releaseLock();
     }
+    await handle.chmod(fileMode); // archive modes are advisory; bits are normalized
     await handle.sync();
   } catch (error) {
     await handle.close().catch(() => {});
@@ -770,7 +851,6 @@ async function writeEntryFile(
     throw error;
   }
   await handle.close();
-  await chmod(dest, fileMode); // archive modes are advisory; bits are normalized
   return {
     mode: modeClass,
     size,
@@ -784,22 +864,25 @@ async function writeEntryFile(
 // ---------------------------------------------------------------------------
 
 const MAX_CHASE_HOPS = 40;
+const MAX_DECOMPRESSION_RATIO = 1000;
+const RATIO_CHECK_FLOOR_BYTES = 1024 * 1024;
 
 export function chaseSymlinkChain(
   linkPath: string,
   target: string,
   symlinks: Map<string, string>,
-): { finalPath: string; escaped: boolean; cyclic: boolean } {
+): { finalPath: string; escaped: boolean; cyclic: boolean; tooDeep: boolean } {
   const out: string[] = [];
   let rest = [...linkPath.split("/").slice(0, -1), ...target.split("/")];
   let hops = 0;
+  const visited = new Set<string>();
 
   while (rest.length > 0) {
     const segment = rest.shift()!;
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {
       if (out.length === 0)
-        return { finalPath: "", escaped: true, cyclic: false };
+        return { finalPath: "", escaped: true, cyclic: false, tooDeep: false };
       out.pop();
       continue;
     }
@@ -807,15 +890,35 @@ export function chaseSymlinkChain(
     const candidate = out.join("/");
     const hopTarget = symlinks.get(candidate);
     if (hopTarget !== undefined) {
+      const state = `${candidate}\0${rest.join("/")}`;
+      if (visited.has(state)) {
+        return {
+          finalPath: candidate,
+          escaped: false,
+          cyclic: true,
+          tooDeep: false,
+        };
+      }
+      visited.add(state);
       hops += 1;
       if (hops > MAX_CHASE_HOPS) {
-        return { finalPath: candidate, escaped: false, cyclic: true };
+        return {
+          finalPath: candidate,
+          escaped: false,
+          cyclic: false,
+          tooDeep: true,
+        };
       }
       out.pop();
       rest = [...hopTarget.split("/"), ...rest];
     }
   }
-  return { finalPath: out.join("/"), escaped: false, cyclic: false };
+  return {
+    finalPath: out.join("/"),
+    escaped: false,
+    cyclic: false,
+    tooDeep: false,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -831,10 +934,17 @@ export function chaseSymlinkChain(
 async function runParser(
   tarballPath: string,
   limits: ExtractionLimits,
+  deadlineMs: number,
   control: { signal?: AbortSignal; onExpandedBytes?: (bytes: number) => void },
   handler: (entry: ReadEntry, index: number) => Promise<void>,
 ): Promise<void> {
   control.signal?.throwIfAborted();
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    throw unsafe("archive extraction deadline exceeded", {
+      maxDurationMs: limits.maxDurationMs,
+    });
+  }
   const file = await open(tarballPath, "r");
   const magic = Buffer.alloc(2);
   try {
@@ -842,16 +952,25 @@ async function runParser(
   } finally {
     await file.close();
   }
+  const isGzip = magic[0] === 0x1f && magic[1] === 0x8b;
   const stream = createReadStream(tarballPath);
-  const decompressor =
-    magic[0] === 0x1f && magic[1] === 0x8b
-      ? createGunzip()
-      : new Transform({
-          transform(chunk, _encoding, callback) {
-            callback(null, chunk);
-          },
-        });
+  let compressedBytes = 0;
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      compressedBytes += chunk.length;
+      callback(null, chunk);
+    },
+  });
+  const decompressor = isGzip
+    ? createGunzip()
+    : new Transform({
+        transform(chunk, _encoding, callback) {
+          callback(null, chunk);
+        },
+      });
   let expanded = 0;
+  const head = Buffer.alloc(2);
+  let headFilled = 0;
   const budget = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       try {
@@ -861,23 +980,52 @@ async function runParser(
         callback(error instanceof Error ? error : new Error(String(error)));
         return;
       }
+      if (headFilled < 2 && chunk.length > 0) {
+        const take = Math.min(2 - headFilled, chunk.length);
+        chunk.copy(head, headFilled, 0, take);
+        headFilled += take;
+        if (headFilled === 2 && head[0] === 0x1f && head[1] === 0x8b) {
+          callback(
+            unsafe("nested gzip archives are not allowed", {
+              reason: "double-gzip",
+            }),
+          );
+          return;
+        }
+      }
       expanded += chunk.length;
-      if (expanded > limits.maxExpandedBytes)
+      if (expanded > limits.maxExpandedBytes) {
         callback(
           unsafe("archive expanded stream exceeds its byte budget", {
             maxExpandedBytes: limits.maxExpandedBytes,
           }),
         );
-      else callback(null, chunk);
+        return;
+      }
+      if (
+        isGzip &&
+        expanded >= RATIO_CHECK_FLOOR_BYTES &&
+        compressedBytes > 0 &&
+        expanded > compressedBytes * MAX_DECOMPRESSION_RATIO
+      ) {
+        callback(
+          unsafe("archive decompression ratio exceeds safety bound", {
+            maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
+          }),
+        );
+        return;
+      }
+      callback(null, chunk);
     },
   });
-  stream.pipe(decompressor).pipe(budget);
+  stream.pipe(meter).pipe(decompressor).pipe(budget);
 
   let failure: Error | undefined;
   const fail = (error: Error): void => {
     if (failure !== undefined) return;
     failure = error;
     stream.destroy();
+    meter.destroy();
     decompressor.destroy();
     budget.destroy();
   };
@@ -888,7 +1036,7 @@ async function runParser(
           maxDurationMs: limits.maxDurationMs,
         }),
       ),
-    limits.maxDurationMs,
+    remainingMs,
   );
   const cancel = (): void =>
     fail(
@@ -898,6 +1046,7 @@ async function runParser(
     );
   control.signal?.addEventListener("abort", cancel, { once: true });
   stream.on("error", (error: Error) => fail(error));
+  meter.on("error", (error: Error) => fail(error));
   decompressor.on("error", (error: Error) =>
     fail(unsafe("archive decompression failed", { reason: error.message })),
   );
@@ -908,11 +1057,12 @@ async function runParser(
     // consumed (or skipped by advancing) before the next entry is read,
     // which preserves the bounded-memory serial contract. Meta entries
     // are consumed inside the parser, bounded by maxMetaEntrySize and
-    // the expanded-byte budget above.
+    // the expanded-byte budget above. Nested gzip is rejected before tar
+    // sees the stream so tar's built-in gzip codec cannot bypass budgets.
     const reader = entries(budget, {
       strict: true,
       maxMetaEntrySize: 1024 * 1024,
-      maxDecompressionRatio: 2000,
+      maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
     });
     let index = 0;
     for await (const entry of reader) {
@@ -937,6 +1087,7 @@ async function runParser(
     clearTimeout(deadline);
     control.signal?.removeEventListener("abort", cancel);
     stream.destroy();
+    meter.destroy();
     decompressor.destroy();
     budget.destroy();
   }
