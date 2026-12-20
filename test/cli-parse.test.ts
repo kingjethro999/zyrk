@@ -160,3 +160,28 @@ it("accepts help as a successful command without altering delegated help argumen
   });
   expect(parseArgs(["publish", "help"]).help).toBe(false);
 });
+
+it("rejects global-install flags and env vars including --location and uppercase NPM_CONFIG_*", () => {
+  expect(
+    isGlobalInstallRequest("install", ["--location=global", "alpha"], {}),
+  ).toBe(true);
+  expect(
+    isGlobalInstallRequest("add", ["--location", "global", "alpha"], {}),
+  ).toBe(true);
+  expect(
+    isGlobalInstallRequest("install", ["alpha"], { NPM_CONFIG_GLOBAL: "true" }),
+  ).toBe(true);
+  expect(
+    isGlobalInstallRequest("install", ["alpha"], { npm_config_global: "1" }),
+  ).toBe(true);
+  expect(
+    isGlobalInstallRequest("install", ["alpha"], {
+      npm_config_location: "global",
+    }),
+  ).toBe(true);
+  expect(
+    isGlobalInstallRequest("install", ["alpha"], {
+      NPM_CONFIG_LOCATION: "global",
+    }),
+  ).toBe(true);
+});

@@ -99,9 +99,25 @@ export function isGlobalInstallRequest(
   env: NodeJS.ProcessEnv,
 ): boolean {
   if (!GLOBAL_INSTALL_COMMANDS.has(command)) return false;
-  if (env.npm_config_global === "true") return true;
-  return commandArgs.some(
-    (token) =>
-      token === "-g" || token === "--global" || token === "--global=true",
-  );
+  const globalEnv = (env.npm_config_global ?? env.NPM_CONFIG_GLOBAL ?? "")
+    .trim()
+    .toLowerCase();
+  if (globalEnv === "true" || globalEnv === "1") return true;
+  const locationEnv = (env.npm_config_location ?? env.NPM_CONFIG_LOCATION ?? "")
+    .trim()
+    .toLowerCase();
+  if (locationEnv === "global") return true;
+  for (let i = 0; i < commandArgs.length; i += 1) {
+    const token = commandArgs[i]!;
+    if (
+      token === "-g" ||
+      token === "--global" ||
+      token === "--global=true" ||
+      token === "--location=global" ||
+      (token === "--location" && commandArgs[i + 1] === "global")
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

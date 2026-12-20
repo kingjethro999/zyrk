@@ -67,6 +67,13 @@ export type DelegateOptions = {
  * ZYRK_NPM_UNAVAILABLE when npm cannot be launched.
  */
 export async function delegateToNpm(options: DelegateOptions): Promise<number> {
+  if (!isDelegatedCommand(options.command)) {
+    throw new ZyrkError(
+      "ZYRK_USAGE",
+      `Command '${options.command}' is not delegated to npm.`,
+      { remedy: "Run `zyrk --help` to see supported delegated commands." },
+    );
+  }
   options.stderr.write(
     `zyrk: delegating \`zyrk ${options.command}\` to npm; zyrk does not implement publishing or registry authentication.\n`,
   );

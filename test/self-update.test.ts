@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  fetchReleaseBytes,
+  resolveLatestReleaseTag,
   runSelfUpdateCommand,
   type SelfUpdateDeps,
 } from "../src/commands/self-update.ts";
@@ -33,6 +35,7 @@ function fakeDeps(
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -224,5 +227,45 @@ describe("zyrk self-update CLI", () => {
       }),
     ).toBe(0);
     expect(usage.chunks.join("")).toContain("Usage: zyrk self-update");
+  });
+
+  it("refuses HTTP redirect downgrades and oversized digest payloads", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: "http://evil.example/releases/tag/v1.2.3" },
+          }),
+      ),
+    );
+    await expect(
+      resolveLatestReleaseTag("https://github.com/kingjethro999/zyrk"),
+    ).rejects.toMatchObject({ code: "ZYRK_FETCH_REFUSED" });
+
+    const cancel = vi.fn(async () => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new Uint8Array(8192));
+                controller.close();
+              },
+              cancel,
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+    await expect(
+      fetchReleaseBytes(
+        "https://github.com/kingjethro999/zyrk/releases/download/v1.2.3/zyrk-1.2.3.tgz.sha256",
+        4096,
+      ),
+    ).rejects.toMatchObject({ code: "ZYRK_FETCH_REFUSED" });
   });
 });

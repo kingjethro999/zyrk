@@ -55,8 +55,14 @@ function relative(value: string): string {
     fail("unsafe package-relative path");
   return value;
 }
-async function readJson(file: string): Promise<unknown> {
-  if (!(await fs.lstat(file)).isFile()) fail("metadata is not a regular file");
+const MAX_PATCH_FILE_BYTES = 32 * 1024 * 1024;
+const SOURCE_ID_RE = /^src1_[a-f0-9]{40}$/;
+
+async function readJson(file: string, maxBytes?: number): Promise<unknown> {
+  const stat = await fs.lstat(file);
+  if (!stat.isFile()) fail("metadata is not a regular file");
+  if (maxBytes !== undefined && stat.size > maxBytes)
+    fail("patch metadata exceeds maximum allowed size");
   try {
     return JSON.parse(await fs.readFile(file, "utf8"));
   } catch {
@@ -102,11 +108,12 @@ export async function loadProjectPatches(
     fail("zyrk.patches must map source identities to artifact paths");
   const result: LoadedProjectPatch[] = [];
   for (const sourceId of Object.keys(config).sort()) {
+    if (!SOURCE_ID_RE.test(sourceId)) fail("invalid patch source identity");
     const artifact = config[sourceId];
     if (typeof artifact !== "string" || !artifact.startsWith(".zyrk/patches/"))
       fail("patch artifact must live in .zyrk/patches");
     const file = await safeParent(project, artifact, false);
-    const raw = (await readJson(file)) as ProjectPatch;
+    const raw = (await readJson(file, MAX_PATCH_FILE_BYTES)) as ProjectPatch;
     if (
       !raw ||
       raw.schemaVersion !== 1 ||
@@ -128,16 +135,14 @@ export async function loadProjectPatches(
           !/^[0-9a-f]{128}$/.test(change.before))
       )
         fail("invalid original file digest");
-      if (
-        typeof change.executable !== "boolean" ||
-        (change.content !== null &&
-          (typeof change.content !== "string" ||
-            Buffer.from(change.content, "base64").toString("base64") !==
-              change.content))
-      )
-        fail("invalid file delta");
-      if (change.content !== null)
-        scanSecrets(Buffer.from(change.content, "base64"));
+      if (typeof change.executable !== "boolean") fail("invalid file delta");
+      if (change.content !== null) {
+        if (typeof change.content !== "string") fail("invalid file delta");
+        const decoded = Buffer.from(change.content, "base64");
+        if (decoded.toString("base64") !== change.content)
+          fail("invalid file delta");
+        scanSecrets(decoded);
+      }
     }
     result.push({ ...raw, artifact, digest: sha512Hex(canonicalJson(raw)) });
   }
@@ -416,6 +421,20 @@ async function commitPatch(project: string, argument: string, store: Store) {
   const file = await safeParent(project, artifact, true);
   await writeFileAtomic(file, `${canonicalJson(patch)}\n`, { mode: 0o644 });
   const config = await manifest(project);
+  if (
+    config.zyrk !== undefined &&
+    (!config.zyrk ||
+      typeof config.zyrk !== "object" ||
+      Array.isArray(config.zyrk))
+  )
+    fail("package.json zyrk field must be an object");
+  if (
+    config.zyrk?.patches !== undefined &&
+    (!config.zyrk.patches ||
+      typeof config.zyrk.patches !== "object" ||
+      Array.isArray(config.zyrk.patches))
+  )
+    fail("zyrk.patches must map source identities to artifact paths");
   config.zyrk = {
     ...config.zyrk,
     patches: { ...config.zyrk?.patches, [info.sourceId]: artifact },

@@ -259,3 +259,41 @@ it("rejects writing portable output into the managed store", async () => {
     run("deploy", ["--out", path.join(store.root, "runtime")]),
   ).rejects.toMatchObject({ code: "ZYRK_DEPLOY_ESCAPE" });
 });
+it("rejects out-of-range docker run host ports and control chars in --build-script", async () => {
+  const { createHash } = await import("node:crypto");
+  const bytes = Buffer.from("fake-cli");
+  await writeFile(path.join(project, "cli.tgz"), bytes);
+  const sha512 = createHash("sha512").update(bytes).digest("hex");
+  await expect(
+    run("docker", [
+      "init",
+      "--node-image",
+      `node:24-slim@sha256:${"a".repeat(64)}`,
+      "--cli-artifact",
+      "cli.tgz",
+      "--cli-sha512",
+      sha512,
+      "--entry",
+      "index.js",
+      "--files",
+      "index.js",
+      "--build-script",
+      "build\nRUN id",
+    ]),
+  ).rejects.toMatchObject({
+    code: "ZYRK_USAGE",
+    message: expect.stringMatching(/control characters/i),
+  });
+  await writeFile(
+    path.join(project, "zyrk-docker.json"),
+    JSON.stringify({ schemaVersion: 1, port: 3000 }),
+  );
+  for (const port of ["0", "65536", "99999"]) {
+    await expect(
+      run("docker", ["run", "--tag", "app:local", "--port", port]),
+    ).rejects.toMatchObject({
+      code: "ZYRK_USAGE",
+      message: expect.stringMatching(/between 1 and 65535/i),
+    });
+  }
+});

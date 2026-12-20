@@ -301,5 +301,17 @@ describe.skipIf(process.platform === "win32")(
 
       expect(result.exitCode).toBe(143);
     });
+
+    it("refuses delegating non-delegated commands inside delegateToNpm", async () => {
+      const { delegateToNpm } = await import("../src/cli/npm-delegate.ts");
+      await expect(
+        delegateToNpm({
+          command: "install",
+          args: ["-g", "pkg"],
+          env: {},
+          stderr: { write: () => true },
+        }),
+      ).rejects.toMatchObject({ code: "ZYRK_USAGE" });
+    });
   },
 );

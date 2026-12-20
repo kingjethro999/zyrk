@@ -19,6 +19,8 @@ import { rmrfNoFollow } from "../util/fsx.ts";
 
 export const RELEASES_BASE = "https://github.com/kingjethro999/zyrk";
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+const MAX_DIGEST_BYTES = 4 * 1024;
+const MAX_REDIRECTS = 5;
 const TAG_PATTERN =
   /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/i;
@@ -27,7 +29,7 @@ export type SelfUpdateDeps = {
   currentVersion: string;
   runningFromSource: boolean;
   resolveLatestTag: () => Promise<string>;
-  fetchBytes: (url: string) => Promise<Uint8Array>;
+  fetchBytes: (url: string, maxBytes?: number) => Promise<Uint8Array>;
   installGlobal: (tarballPath: string) => Promise<number>;
 };
 
@@ -98,61 +100,132 @@ function parseFlags(args: readonly string[]): Flags {
   return flags;
 }
 
+async function fetchHttpsFollow(
+  initialUrl: string,
+  timeoutMs: number,
+  networkError: (cause: unknown) => ZyrkError,
+): Promise<{ response: Response; finalUrl: URL }> {
+  let current = new URL(initialUrl);
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    if (current.protocol !== "https:") {
+      throw new ZyrkError(
+        "ZYRK_FETCH_REFUSED",
+        "zyrk self-update refuses non-HTTPS URLs or redirects.",
+        {
+          remedy:
+            "Report this failure; release artifacts are only fetched over HTTPS.",
+        },
+      );
+    }
+    let response: Response;
+    try {
+      response = await fetch(current.href, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (cause) {
+      throw networkError(cause);
+    }
+    if (
+      response.status >= 300 &&
+      response.status < 400 &&
+      response.headers.get("location")
+    ) {
+      await response.body?.cancel().catch(() => {});
+      if (hop === MAX_REDIRECTS) {
+        throw new ZyrkError(
+          "ZYRK_FETCH_REFUSED",
+          "zyrk self-update refused too many redirects.",
+          { remedy: "Retry zyrk self-update later." },
+        );
+      }
+      const location = response.headers.get("location")!;
+      try {
+        current = new URL(location, current);
+      } catch (cause) {
+        throw networkError(cause);
+      }
+      continue;
+    }
+    return { response, finalUrl: current };
+  }
+  throw new ZyrkError(
+    "ZYRK_FETCH_REFUSED",
+    "zyrk self-update refused too many redirects.",
+    { remedy: "Retry zyrk self-update later." },
+  );
+}
+
 /** Resolve the newest release tag via the releases/latest redirect (no API). */
 export async function resolveLatestReleaseTag(
   base: string = RELEASES_BASE,
 ): Promise<string> {
-  let response: Response;
-  try {
-    response = await fetch(`${base}/releases/latest`, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(60_000),
-    });
-  } catch (cause) {
+  const baseUrl = new URL(base);
+  const expectedPrefix = `${baseUrl.pathname.replace(/\/$/, "")}/releases/tag/`;
+  const { response, finalUrl } = await fetchHttpsFollow(
+    `${base}/releases/latest`,
+    60_000,
+    (cause) =>
+      new ZyrkError(
+        "ZYRK_FETCH_FAILED",
+        "zyrk self-update could not reach GitHub releases.",
+        {
+          remedy: "Check network connectivity, then retry zyrk self-update.",
+          cause,
+        },
+      ),
+  );
+  await response.body?.cancel().catch(() => {});
+  if (!response.ok) {
     throw new ZyrkError(
       "ZYRK_FETCH_FAILED",
-      "zyrk self-update could not reach GitHub releases.",
+      `zyrk self-update could not resolve the latest release (HTTP ${response.status}).`,
       {
-        remedy: "Check network connectivity, then retry zyrk self-update.",
-        cause,
+        detail: { status: response.status },
+        remedy:
+          "Check https://github.com/kingjethro999/zyrk/releases and retry.",
       },
     );
   }
-  const finalUrl = new URL(response.url);
+  if (
+    finalUrl.origin !== baseUrl.origin ||
+    !finalUrl.pathname.startsWith(expectedPrefix)
+  ) {
+    throw new ZyrkError(
+      "ZYRK_FETCH_REFUSED",
+      "zyrk self-update refused an unexpected release redirect target.",
+      {
+        remedy:
+          "Retry zyrk self-update or pin a release with --version vX.Y.Z.",
+      },
+    );
+  }
   const segments = finalUrl.pathname.split("/").filter(Boolean);
   return decodeURIComponent(segments[segments.length - 1] ?? "");
 }
 
 /** Download one release artifact with an https-only, size-bounded fetch. */
-export async function fetchReleaseBytes(url: string): Promise<Uint8Array> {
+export async function fetchReleaseBytes(
+  url: string,
+  maxBytes: number = MAX_ARTIFACT_BYTES,
+): Promise<Uint8Array> {
   const parsed = new URL(url);
-  if (parsed.protocol !== "https:")
-    throw new ZyrkError(
-      "ZYRK_FETCH_REFUSED",
-      "zyrk self-update refuses to download a release artifact over a non-HTTPS URL.",
-      {
-        remedy:
-          "Report this failure; release artifacts are only fetched over HTTPS.",
-      },
-    );
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(300_000),
-    });
-  } catch (cause) {
-    throw new ZyrkError(
-      "ZYRK_FETCH_FAILED",
-      `zyrk self-update could not download ${parsed.pathname.split("/").pop() ?? "the release artifact"}.`,
-      {
-        detail: { status: "network" },
-        remedy: "Check network connectivity, then retry zyrk self-update.",
-        cause,
-      },
-    );
-  }
-  if (!response.ok)
+  const { response } = await fetchHttpsFollow(
+    url,
+    300_000,
+    (cause) =>
+      new ZyrkError(
+        "ZYRK_FETCH_FAILED",
+        `zyrk self-update could not download ${parsed.pathname.split("/").pop() ?? "the release artifact"}.`,
+        {
+          detail: { status: "network" },
+          remedy: "Check network connectivity, then retry zyrk self-update.",
+          cause,
+        },
+      ),
+  );
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
     throw new ZyrkError(
       "ZYRK_FETCH_FAILED",
       `zyrk self-update could not download ${parsed.pathname.split("/").pop() ?? "the release artifact"} (HTTP ${response.status}).`,
@@ -162,6 +235,7 @@ export async function fetchReleaseBytes(url: string): Promise<Uint8Array> {
           "The release may not exist yet; check https://github.com/kingjethro999/zyrk/releases, then retry.",
       },
     );
+  }
   if (response.body === null)
     throw new ZyrkError(
       "ZYRK_FETCH_FAILED",
@@ -172,15 +246,17 @@ export async function fetchReleaseBytes(url: string): Promise<Uint8Array> {
   let total = 0;
   for await (const chunk of response.body) {
     total += chunk.byteLength;
-    if (total > MAX_ARTIFACT_BYTES)
+    if (total > maxBytes) {
+      await response.body.cancel().catch(() => {});
       throw new ZyrkError(
         "ZYRK_FETCH_REFUSED",
-        "zyrk self-update refused a release artifact larger than the 64 MiB bound.",
+        `zyrk self-update refused a release artifact larger than the ${maxBytes} byte bound.`,
         {
           remedy:
-            "Report this failure; published zyrk tarballs are far smaller.",
+            "Report this failure; published zyrk release assets are far smaller.",
         },
       );
+    }
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -236,8 +312,8 @@ export async function runSelfUpdateCommand(options: {
   const asset = `zyrk-${latest}.tgz`;
   const base = `${RELEASES_BASE}/releases/download/${tag}`;
   const [tarball, digestFile] = await Promise.all([
-    deps.fetchBytes(`${base}/${asset}`),
-    deps.fetchBytes(`${base}/${asset}.sha256`),
+    deps.fetchBytes(`${base}/${asset}`, MAX_ARTIFACT_BYTES),
+    deps.fetchBytes(`${base}/${asset}.sha256`, MAX_DIGEST_BYTES),
   ]);
   const expected = new TextDecoder().decode(digestFile).trim().split(/\s+/)[0];
   if (expected === undefined || !SHA256_PATTERN.test(expected))

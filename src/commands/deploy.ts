@@ -111,8 +111,9 @@ function within(root: string, file: string): boolean {
 function relativeFile(value: string): string {
   if (
     !value ||
+    value.includes("\\") ||
     path.isAbsolute(value) ||
-    value.split(/[\\/]/).some((p) => !p || p === "." || p === "..") ||
+    value.split("/").some((p) => !p || p === "." || p === "..") ||
     /[\0\r\n*?\[\]]/.test(value)
   )
     throw error(
@@ -130,9 +131,16 @@ function sensitive(name: string): boolean {
 }
 async function readJson(file: string): Promise<Obj> {
   try {
+    if (!(await lstat(file)).isFile())
+      throw error(
+        "ZYRK_MANIFEST_INVALID",
+        "Cannot read deployment project metadata.",
+      );
     const doc: unknown = JSON.parse(await readFile(file, "utf8"));
     if (object(doc)) return doc;
-  } catch {}
+  } catch (cause) {
+    if (cause instanceof ZyrkError) throw cause;
+  }
   throw error(
     "ZYRK_MANIFEST_INVALID",
     "Cannot read deployment project metadata.",
@@ -177,7 +185,12 @@ export async function runDeployCommand(
   if (!destination)
     throw error("ZYRK_USAGE", "Deploy requires --out <new-directory>.");
   const out = path.resolve(options.cwd, destination);
-  if (out === project || within(out, project))
+  if (
+    out === project ||
+    within(out, project) ||
+    within(path.join(project, "node_modules"), out) ||
+    within(path.join(project, ".zyrk-local"), out)
+  )
     throw error(
       "ZYRK_DEPLOY_ESCAPE",
       "Deployment output overlaps the project input.",
@@ -186,7 +199,13 @@ export async function runDeployCommand(
     throw error("ZYRK_USAGE", "Deployment output parent must already exist.");
   });
   const actualOut = path.join(parent, path.basename(out));
-  if (actualOut !== out || actualOut === project || within(actualOut, project))
+  if (
+    actualOut !== out ||
+    actualOut === project ||
+    within(actualOut, project) ||
+    within(path.join(project, "node_modules"), actualOut) ||
+    within(path.join(project, ".zyrk-local"), actualOut)
+  )
     throw error(
       "ZYRK_DEPLOY_ESCAPE",
       "Deployment output resolves through a link or overlaps project input.",
@@ -670,10 +689,12 @@ async function validateLinks(root: string, dir: string): Promise<void> {
       stat = await lstat(file);
     if (stat.isSymbolicLink()) {
       const target = await readlink(file);
+      const resolved = await realpath(file).catch(() => "");
       if (
+        !resolved ||
         path.isAbsolute(target) ||
         !within(root, path.resolve(path.dirname(file), target)) ||
-        !within(root, await realpath(file))
+        !within(root, resolved)
       )
         throw error(
           "ZYRK_DEPLOY_ESCAPE",
@@ -740,6 +761,11 @@ async function docker(
         "The runtime entry must belong to the selected production file set.",
       );
     const build = one(f, "--build-script");
+    if (build && /[\x00-\x1f\x7f-\x9f]/.test(build))
+      throw error(
+        "ZYRK_USAGE",
+        "Docker build script name must not contain control characters or newlines.",
+      );
     if (
       build &&
       (!object(manifest.scripts) || typeof manifest.scripts[build] !== "string")
@@ -842,21 +868,21 @@ async function docker(
       "ZYRK_MANIFEST_INVALID",
       "Docker runtime declaration is invalid.",
     );
+  const hostPort = one(f, "--port") ?? String(config.port);
+  if (
+    operation === "run" &&
+    (!/^\d{1,5}$/.test(hostPort) ||
+      Number(hostPort) < 1 ||
+      Number(hostPort) > 65535)
+  )
+    throw error(
+      "ZYRK_USAGE",
+      "Choose an explicit numeric host port between 1 and 65535.",
+    );
   const args =
     operation === "build"
       ? ["build", "--tag", tag, "."]
-      : [
-          "run",
-          "--rm",
-          "--publish",
-          `${one(f, "--port") ?? String(config.port)}:${config.port}`,
-          tag,
-        ];
-  if (
-    operation === "run" &&
-    !/^\d{1,5}$/.test(one(f, "--port") ?? String(config.port))
-  )
-    throw error("ZYRK_USAGE", "Choose an explicit numeric host port.");
+      : ["run", "--rm", "--publish", `${hostPort}:${config.port}`, tag];
   const code = await subprocess(options, "docker", args, project, {
     ...options.env,
     DOCKER_BUILDKIT: "1",

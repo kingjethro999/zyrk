@@ -1,5 +1,6 @@
 /** Parse dependency edits; the installer owns resolution and atomic publication. */
 import npa from "npm-package-arg";
+import { isGlobalInstallRequest } from "../cli/parse.ts";
 import { ZyrkError } from "../errors.ts";
 import type { RegistryClient } from "../fetch/registry.ts";
 import type { Store } from "../store/layout.ts";
@@ -34,6 +35,12 @@ export async function runDependencyCommand(options: {
   requestBuildApproval?: InstallOptions["requestBuildApproval"];
 }): Promise<InstallResult> {
   const { command } = options;
+  if (isGlobalInstallRequest(command, options.args, options.env ?? process.env))
+    throw new ZyrkError(
+      "ZYRK_GLOBAL_INSTALL_UNSUPPORTED",
+      "Cannot install global dependencies through zyrk.",
+      { remedy: "Run npm install --global directly instead." },
+    );
   const install: InstallOptions = {
     projectDir: options.projectDir,
     store: options.store,
@@ -106,15 +113,6 @@ export async function runDependencyCommand(options: {
             from = arg.slice(7);
             break;
           }
-          if (
-            command === "add" &&
-            ["-g", "--global", "--global=true"].includes(arg)
-          )
-            throw new ZyrkError(
-              "ZYRK_GLOBAL_INSTALL_UNSUPPORTED",
-              "Cannot install global dependencies through zyrk.",
-              { remedy: "Run npm install --global directly instead." },
-            );
           throw usage(command, "an unsupported option was supplied");
       }
     } else names.push(arg);
