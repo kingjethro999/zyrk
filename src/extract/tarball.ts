@@ -11,7 +11,7 @@ import {
   symlink as fsSymlink,
 } from "node:fs/promises";
 import * as path from "node:path";
-import { Parser, type ReadEntry } from "tar";
+import { entries, type EntryData, type ReadEntry } from "tar";
 import { ZyrkError } from "../errors.ts";
 import { Digest, modeClassOf, type ModeClass } from "../util/hash.ts";
 import { ensureDirWithMode, isErrno } from "../util/fsx.ts";
@@ -175,7 +175,7 @@ export async function extractTarball(options: {
             ? entry.linkpath
             : null,
       });
-      entry.resume();
+      // Advancing the reader skips this entry's body.
     },
   );
 
@@ -336,7 +336,7 @@ export async function extractTarball(options: {
       const plan = planByIndex.get(index);
       if (plan === undefined) {
         // Entries removed by common-root stripping still must be drained.
-        entry.resume();
+        // Advancing the reader skips this entry's body.
         return;
       }
 
@@ -350,7 +350,7 @@ export async function extractTarball(options: {
           dirs.add(plan.effectivePath);
           dirCount += 1;
           entries.push({ path: plan.effectivePath, type: "dir" });
-          entry.resume();
+          // Advancing the reader skips this entry's body.
           return;
         }
         case "file": {
@@ -400,7 +400,7 @@ export async function extractTarball(options: {
           symlinks.set(plan.effectivePath, target);
           symlinkCount += 1;
           entries.push({ path: plan.effectivePath, type: "symlink", target });
-          entry.resume();
+          // Advancing the reader skips this entry's body.
           return;
         }
         case "hardlink": {
@@ -438,7 +438,7 @@ export async function extractTarball(options: {
           };
           fileEntries.set(plan.effectivePath, fileEntry);
           entries.push(fileEntry);
-          entry.resume();
+          // Advancing the reader skips this entry's body.
           return;
         }
       }
@@ -635,7 +635,7 @@ function casefold(value: string): string {
 // Entry planning and materialization
 // ---------------------------------------------------------------------------
 
-function planType(entry: ReadEntry): EntryPlan["type"] {
+function planType(entry: EntryData): EntryPlan["type"] {
   switch (entry.type) {
     case "File":
     case "OldFile":
@@ -750,13 +750,18 @@ async function writeEntryFile(
   const digest = new Digest();
   let size = 0;
   try {
-    for await (const chunk of entry) {
-      const buffer = Buffer.isBuffer(chunk)
-        ? chunk
-        : Buffer.from(chunk as Uint8Array);
-      size += buffer.length;
-      digest.update(buffer);
-      await handle.write(buffer);
+    const reader = entry.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buffer = Buffer.isBuffer(value) ? value : Buffer.from(value);
+        size += buffer.length;
+        digest.update(buffer);
+        await handle.write(buffer);
+      }
+    } finally {
+      reader.releaseLock();
     }
     await handle.sync();
   } catch (error) {
@@ -820,7 +825,7 @@ export function chaseSymlinkChain(
 /**
  * Run the tar parser over the archive, invoking `handler` for each data
  * entry. Entries are processed strictly serially: the parser does not read
- * the next entry until the handler has finished with (or resumed) the
+ * the next entry until the handler has finished with (or skipped past) the
  * current one, which keeps memory bounded on large archives.
  */
 async function runParser(
@@ -837,143 +842,104 @@ async function runParser(
   } finally {
     await file.close();
   }
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let expanded = 0;
-    const decompressor =
-      magic[0] === 0x1f && magic[1] === 0x8b
-        ? createGunzip()
-        : new Transform({
-            transform(chunk, _encoding, callback) {
-              callback(null, chunk);
-            },
-          });
-    const budget = new Transform({
-      transform(chunk: Buffer, _encoding, callback) {
-        try {
-          control.signal?.throwIfAborted();
-          control.onExpandedBytes?.(chunk.length);
-        } catch (error) {
-          callback(error instanceof Error ? error : new Error(String(error)));
-          return;
-        }
-        expanded += chunk.length;
-        if (expanded > limits.maxExpandedBytes)
-          callback(
-            unsafe("archive expanded stream exceeds its byte budget", {
-              maxExpandedBytes: limits.maxExpandedBytes,
-            }),
-          );
-        else callback(null, chunk);
-      },
-    });
-    let index = 0;
-    let chain: Promise<void> = Promise.resolve();
-    let failed = false;
-
-    const stream = createReadStream(tarballPath);
-    const finish = (error?: Error): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(deadline);
-      control.signal?.removeEventListener("abort", cancel);
-      if (error !== undefined) {
-        failed = true;
-        stream.destroy();
-        decompressor.destroy();
-        budget.destroy();
-        parser.abort(error);
-        reject(error);
-      } else {
-        resolve();
+  const stream = createReadStream(tarballPath);
+  const decompressor =
+    magic[0] === 0x1f && magic[1] === 0x8b
+      ? createGunzip()
+      : new Transform({
+          transform(chunk, _encoding, callback) {
+            callback(null, chunk);
+          },
+        });
+  let expanded = 0;
+  const budget = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      try {
+        control.signal?.throwIfAborted();
+        control.onExpandedBytes?.(chunk.length);
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error(String(error)));
+        return;
       }
-    };
-
-    const deadline = setTimeout(
-      () =>
-        finish(
-          unsafe("archive extraction deadline exceeded", {
-            maxDurationMs: limits.maxDurationMs,
+      expanded += chunk.length;
+      if (expanded > limits.maxExpandedBytes)
+        callback(
+          unsafe("archive expanded stream exceeds its byte budget", {
+            maxExpandedBytes: limits.maxExpandedBytes,
           }),
-        ),
-      limits.maxDurationMs,
-    );
+        );
+      else callback(null, chunk);
+    },
+  });
+  stream.pipe(decompressor).pipe(budget);
 
-    // tar v7 delivers entries through the `entry` event; each entry starts
-    // paused and the handler must resume/consume it, which the parser's flow
-    // control (and therefore our bounded memory) depends on.
-    const parser = new Parser({
+  let failure: Error | undefined;
+  const fail = (error: Error): void => {
+    if (failure !== undefined) return;
+    failure = error;
+    stream.destroy();
+    decompressor.destroy();
+    budget.destroy();
+  };
+  const deadline = setTimeout(
+    () =>
+      fail(
+        unsafe("archive extraction deadline exceeded", {
+          maxDurationMs: limits.maxDurationMs,
+        }),
+      ),
+    limits.maxDurationMs,
+  );
+  const cancel = (): void =>
+    fail(
+      control.signal?.reason instanceof Error
+        ? control.signal.reason
+        : unsafe("archive extraction cancelled", {}),
+    );
+  control.signal?.addEventListener("abort", cancel, { once: true });
+  stream.on("error", (error: Error) => fail(error));
+  decompressor.on("error", (error: Error) =>
+    fail(unsafe("archive decompression failed", { reason: error.message })),
+  );
+  budget.on("error", (error: Error) => fail(error));
+  try {
+    if (control.signal?.aborted) cancel();
+    // tar v8's reader yields entries serially; an entry's body must be
+    // consumed (or skipped by advancing) before the next entry is read,
+    // which preserves the bounded-memory serial contract. Meta entries
+    // are consumed inside the parser, bounded by maxMetaEntrySize and
+    // the expanded-byte budget above.
+    const reader = entries(budget, {
       strict: true,
       maxMetaEntrySize: 1024 * 1024,
       maxDecompressionRatio: 2000,
     });
-    let metadataRecords = 0;
-    parser.on("meta", () => {
-      metadataRecords++;
-      if (metadataRecords > limits.maxEntries)
-        finish(
-          unsafe("archive has too many metadata records", {
-            maxEntries: limits.maxEntries,
-          }),
-        );
-    });
-    parser.on("entry", (entry: ReadEntry) => {
-      if (entry.meta === true) {
-        entry.resume();
-        return;
-      }
-      const entryIndex = index++;
-      chain = chain
-        .then(() => {
-          if (failed) {
-            entry.resume();
-            return;
-          }
-          return handler(entry, entryIndex).catch((error: unknown) => {
-            failed = true;
-            parser.abort(
-              error instanceof Error ? error : new Error(String(error)),
-            );
-            throw error;
-          });
-        })
-        // Handler failures reach the caller through the parser's error event
-        // (abort always emits one); swallowing here only keeps the serial
-        // chain from becoming an unhandled rejection after the abort.
-        .catch(() => {});
-    });
-
-    parser.on("error", (error: Error) => {
-      finish(
-        error instanceof ZyrkError
-          ? error
-          : unsafe(`archive could not be parsed: ${error.message}`, {
-              archiveError: error.message,
-            }),
-      );
-    });
-    parser.on("end", () => {
-      chain.then(() => finish()).catch(() => {});
-    });
-
-    const cancel = (): void =>
-      finish(
-        control.signal?.reason instanceof Error
-          ? control.signal.reason
-          : unsafe("archive extraction cancelled", {}),
-      );
-    control.signal?.addEventListener("abort", cancel, { once: true });
-    if (control.signal?.aborted) {
-      cancel();
-      return;
+    let index = 0;
+    for await (const entry of reader) {
+      if (failure !== undefined) throw failure;
+      if (entry.ignore) continue;
+      await handler(entry, index++);
+      if (failure !== undefined) throw failure;
     }
-    stream.on("error", (error: Error) => finish(error));
-    decompressor.on("error", (error: Error) =>
-      finish(unsafe("archive decompression failed", { reason: error.message })),
-    );
-    budget.on("error", (error: Error) => finish(error));
-    stream.pipe(decompressor).pipe(budget).pipe(parser);
-  });
+    if (failure !== undefined) throw failure;
+  } catch (error) {
+    if (failure !== undefined) throw failure;
+    throw error instanceof ZyrkError
+      ? error
+      : unsafe(
+          `archive could not be parsed: ${error instanceof Error ? error.message : String(error)}`,
+          {
+            archiveError:
+              error instanceof Error ? error.message : String(error),
+          },
+        );
+  } finally {
+    clearTimeout(deadline);
+    control.signal?.removeEventListener("abort", cancel);
+    stream.destroy();
+    decompressor.destroy();
+    budget.destroy();
+  }
 }
 
 function unsafe(message: string, detail: Record<string, unknown>): ZyrkError {

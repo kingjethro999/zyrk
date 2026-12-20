@@ -90,7 +90,7 @@ it("matches pinned Arborist's nested inherited registry edge rules", async () =>
   const { createRequire } = await import("node:module"),
     path = await import("node:path"),
     require = createRequire(import.meta.url);
-  expect(require("@npmcli/arborist/package.json").version).toBe("10.0.3");
+  expect(require("@npmcli/arborist/package.json").version).toBe("10.0.5");
   const OverrideSet = require(
     path.join(
       path.dirname(require.resolve("@npmcli/arborist/package.json")),

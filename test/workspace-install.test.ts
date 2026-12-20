@@ -503,7 +503,7 @@ it("lets pinned npm Arborist read the complete workspace registry and local grap
   const { createRequire } = await import("node:module"),
     require = createRequire(import.meta.url),
     Arborist = require("@npmcli/arborist");
-  expect(require("@npmcli/arborist/package.json").version).toBe("10.0.3");
+  expect(require("@npmcli/arborist/package.json").version).toBe("10.0.5");
   const tree = await new Arborist({
     path: project,
     offline: true,
@@ -692,7 +692,7 @@ it.each([2, 3])(
     const { createRequire } = await import("node:module"),
       require = createRequire(import.meta.url),
       Arborist = require("@npmcli/arborist");
-    expect(require("@npmcli/arborist/package.json").version).toBe("10.0.3");
+    expect(require("@npmcli/arborist/package.json").version).toBe("10.0.5");
     const tree = await new Arborist({
       path: project,
       offline: true,

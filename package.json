@@ -1,6 +1,6 @@
 {
   "name": "zyrk",
-  "version": "0.11.7",
+  "version": "0.11.8",
   "description": "Storage-efficient Node package manager: one verified store per user, shared across projects through links.",
   "license": "MIT",
   "type": "module",
@@ -23,20 +23,23 @@
     "prepublishOnly": "node bin/zyrk.js run build"
   },
   "dependencies": {
-    "make-fetch-happen": "16.0.1",
-    "npm-package-arg": "^14.0.0",
-    "npm-registry-fetch": "^20.0.1",
-    "semver": "^7.8.5",
-    "ssri": "^14.0.0",
-    "tar": "^7.5.22"
+    "make-fetch-happen": "16.0.2",
+    "npm-package-arg": "14.0.0",
+    "npm-registry-fetch": "20.0.2",
+    "semver": "7.8.6",
+    "ssri": "14.0.0",
+    "tar": "8.1.10"
   },
   "devDependencies": {
-    "@npmcli/arborist": "10.0.3",
-    "@types/node": "^26.6.5",
+    "@npmcli/arborist": "10.0.5",
+    "@types/node": "^26.6.12",
     "@types/semver": "^7.8.0",
-    "prettier": "3.9.10",
-    "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "prettier": "3.10.3",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "tar": "8.1.10"
   },
   "repository": {
     "type": "git",

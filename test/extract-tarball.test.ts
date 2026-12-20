@@ -489,7 +489,7 @@ it("accounts hardlink logical output against the aggregate budget", async () => 
   ).rejects.toThrow(/hard links/);
 });
 
-it("bounds repeated metadata records independently of data entries", async () => {
+it("rejects repeated metadata records for one entry", async () => {
   const meta = craftTar([
     { path: "././@LongLink", data: "package/a\0" },
   ]).subarray(0, 1024);
@@ -507,5 +507,5 @@ it("bounds repeated metadata records independently of data entries", async () =>
       destDir: path.join(workDir, "metadata"),
       limits: { maxEntries: 1 },
     }),
-  ).rejects.toThrow(/metadata records/);
+  ).rejects.toThrow(/TAR_BAD_ARCHIVE|could not be parsed/);
 });

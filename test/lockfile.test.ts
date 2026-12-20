@@ -453,7 +453,7 @@ it("rejects secret-bearing new and preserved metadata before writing", async () 
 });
 
 it("matches pinned npm Arborist's resolved graph for aliases, cycles, peers and optional edges", async () => {
-  expect(require("@npmcli/arborist/package.json").version).toBe("10.0.3");
+  expect(require("@npmcli/arborist/package.json").version).toBe("10.0.5");
   const Arborist = require("@npmcli/arborist");
   const resolution = appResolution();
   const app = resolution.nodes[0]!;
