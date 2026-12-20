@@ -21,13 +21,6 @@ import { ZyrkError } from "../errors.ts";
 export const SRI_ALGORITHMS = ["sha512", "sha384", "sha256", "sha1"] as const;
 export type SriAlgorithm = (typeof SRI_ALGORITHMS)[number];
 
-/** Algorithms that zyrk treats as strong integrity. */
-export const STRONG_ALGORITHMS: readonly SriAlgorithm[] = [
-  "sha512",
-  "sha384",
-  "sha256",
-];
-
 export interface SriEntry {
   algorithm: SriAlgorithm;
   /** Standard base64 (base64url input is normalized). */
@@ -139,10 +132,6 @@ export function formatSri(
 
 export function base64FromHex(hex: string): string {
   return Buffer.from(hex, "hex").toString("base64");
-}
-
-export function hexFromBase64(base64: string): string {
-  return Buffer.from(base64, "base64").toString("hex");
 }
 
 export interface HashedBytes {

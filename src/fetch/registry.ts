@@ -17,6 +17,7 @@ import type { FetchOptions } from "npm-registry-fetch";
 
 import { ZyrkError } from "../errors.ts";
 import type { Logger } from "../log.ts";
+import { isErrno } from "../util/fsx.ts";
 import {
   assertIntegrityOk,
   canonicalStrongSri,
@@ -325,7 +326,9 @@ export class RegistryClient {
       this.#origin,
       1,
     );
-    const entry = validated.versions[version];
+    const entry = Object.hasOwn(validated.versions, version)
+      ? validated.versions[version]
+      : undefined;
     if (entry === undefined)
       throw new ZyrkError(
         "ZYRK_RESOLUTION_FAILED",
@@ -446,6 +449,11 @@ export class RegistryClient {
     onBytes?: (bytes: number) => void;
   }): Promise<DownloadResult> {
     const parsedUrl = parseTarballUrl(options.url, options.label);
+    assertTarballTargetAllowed(
+      parsedUrl,
+      new URL(this.#registry),
+      options.label,
+    );
     const maxBytes = options.maxBytes ?? this.#maxTarballBytes;
     this.#logger?.debug("downloading tarball", {
       label: options.label,
@@ -456,7 +464,7 @@ export class RegistryClient {
     try {
       handle = await open(options.destPath, "wx", 0o600);
     } catch (error) {
-      if (isErrnoCode(error, "EEXIST")) {
+      if (isErrno(error, "EEXIST")) {
         throw new ZyrkError(
           "ZYRK_INTERNAL",
           "tarball staging file already exists",
@@ -622,11 +630,15 @@ export class RegistryClient {
               : (retryOptions.retries ?? 2);
         for (let attempt = 0; ; attempt++) {
           const pause = async (): Promise<void> => {
-            const ms = Math.min(
+            const baseMs = Math.min(
               retryOptions.maxTimeout ?? 8_000,
               (retryOptions.minTimeout ?? 250) *
                 (retryOptions.factor ?? 2) ** attempt,
             );
+            const ms =
+              retryOptions.randomize === true
+                ? Math.round(baseMs * (0.5 + Math.random()))
+                : baseMs;
             await delay(ms, undefined, { signal: controller.signal });
           };
           try {
@@ -686,16 +698,31 @@ export class RegistryClient {
               "Registry redirect limit reached or redirect location missing.",
               { remedy: "Check registry redirect configuration." },
             );
-          const next = parseTarballUrl(
-            new URL(location, current).href,
-            "registry redirect",
-          );
+          let nextHref: string;
+          try {
+            nextHref = new URL(location, current).href;
+          } catch (error) {
+            throw new ZyrkError(
+              "ZYRK_FETCH_REFUSED",
+              "Registry redirect location is not a valid URL.",
+              {
+                remedy: "Check registry redirect configuration.",
+                cause: error,
+              },
+            );
+          }
+          const next = parseTarballUrl(nextHref, "registry redirect");
           if (current.protocol === "https:" && next.protocol !== "https:")
             throw new ZyrkError(
               "ZYRK_FETCH_REFUSED",
               "Registry HTTPS downgrade redirect refused.",
               { remedy: "Use HTTPS for every registry redirect." },
             );
+          assertTarballTargetAllowed(
+            next,
+            new URL(this.#registry),
+            "registry redirect",
+          );
           if (request.method === "POST") {
             if (
               ![307, 308].includes(active.status) ||
@@ -712,6 +739,7 @@ export class RegistryClient {
           }
           if (
             next.origin !== current.origin ||
+            hasEncodedPathTraversal(next.pathname) ||
             this.#authorization(next) !== auth
           )
             crossedBoundary = true;
@@ -753,6 +781,7 @@ export class RegistryClient {
   }
 
   #authorization(url: URL): string | undefined {
+    if (hasEncodedPathTraversal(url.pathname)) return undefined;
     return this.#credentials.find(
       ({ scope }) =>
         scope.origin === url.origin && url.pathname.startsWith(scope.pathname),
@@ -760,9 +789,19 @@ export class RegistryClient {
   }
 }
 
+const ENCODED_PATH_TRAVERSAL = /%(?:2f|5c|2e)/i;
+
+function hasEncodedPathTraversal(pathname: string): boolean {
+  if (/%(?:2e|5c)/i.test(pathname)) return true;
+  // npm registry URLs encode scoped package names as /@scope%2fname in the
+  // final path segment; any other %2f is treated as a boundary ambiguity.
+  const withoutTrailingScope = pathname.replace(/\/@[^/%]+%2f[^/%]+$/i, "");
+  return /%2f/i.test(withoutTrailingScope);
+}
+
 /**
- * Pick the expected integrity string from dist metadata: prefer SRI, fall
- * back to synthesizing sha1 from the legacy `shasum` field.
+ * Pick the expected integrity string from dist metadata: prefer strong SRI,
+ * fall back to synthesizing sha1 from the legacy `shasum` field.
  */
 export function expectedIntegrityFromDist(
   dist: PackumentDist,
@@ -770,10 +809,76 @@ export function expectedIntegrityFromDist(
   if (typeof dist.integrity === "string" && dist.integrity.trim() !== "") {
     return canonicalStrongSri(dist.integrity);
   }
-  if (typeof dist.shasum === "string" && /^[0-9a-f]{40}$/.test(dist.shasum)) {
-    return `sha1-${base64FromHex(dist.shasum)}`;
+  if (typeof dist.shasum === "string" && /^[0-9a-f]{40}$/i.test(dist.shasum)) {
+    return `sha1-${base64FromHex(dist.shasum.toLowerCase())}`;
   }
   return undefined;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host)
+  );
+}
+
+function isDisallowedRemoteTarget(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    host === "localhost" ||
+    host === "::1" ||
+    host === "::" ||
+    host === "0.0.0.0" ||
+    /^127(?:\.\d{1,3}){3}$/.test(host) ||
+    /^169\.254(?:\.\d{1,3}){2}$/.test(host) ||
+    /^fe[89ab][0-9a-f]:/.test(host)
+  ) {
+    return true;
+  }
+  // IPv4-mapped IPv6 addresses (dotted or hex form) for loopback / link-local / unspecified.
+  if (host.startsWith("::ffff:")) {
+    const tail = host.slice("::ffff:".length);
+    if (
+      tail === "0.0.0.0" ||
+      /^127(?:\.\d{1,3}){3}$/.test(tail) ||
+      /^169\.254(?:\.\d{1,3}){2}$/.test(tail) ||
+      /^7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(tail) ||
+      /^a9fe:[0-9a-f]{1,4}$/.test(tail) ||
+      tail === "0:0"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function assertTarballTargetAllowed(
+  target: URL,
+  registryUrl: URL,
+  label: string,
+): void {
+  if (registryUrl.protocol === "https:" && target.protocol !== "https:") {
+    throw new ZyrkError(
+      "ZYRK_FETCH_REFUSED",
+      `Refusing non-HTTPS artifact URL for ${label} under an HTTPS registry.`,
+      {
+        remedy: "Use HTTPS for registry artifact downloads and redirects.",
+      },
+    );
+  }
+  if (
+    !isLoopbackHost(registryUrl.hostname) &&
+    isDisallowedRemoteTarget(target.hostname)
+  ) {
+    throw new ZyrkError(
+      "ZYRK_FETCH_REFUSED",
+      `Refusing artifact URL for ${label} targeting a loopback or link-local address.`,
+      {
+        remedy:
+          "Configure a public HTTPS artifact host; remote registries may not redirect to loopback or metadata endpoints.",
+      },
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -794,6 +899,16 @@ function normalizeRegistryUrl(registry: string): string {
       "registry URL must be http(s)",
       {
         remedy: "set an http(s) registry URL",
+      },
+    );
+  }
+  if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
+    throw new ZyrkError(
+      "ZYRK_POLICY_DENIED",
+      "Remote registries require HTTPS.",
+      {
+        remedy:
+          "Select an HTTPS registry; HTTP is limited to loopback development registries.",
       },
     );
   }
@@ -895,27 +1010,20 @@ function formatMiB(bytes: number): string {
   return `${Math.round(bytes / (1024 * 1024))} MiB`;
 }
 
-function isErrnoCode(error: unknown, code: string): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as NodeJS.ErrnoException).code === code
-  );
-}
-
 const RETRYABLE_NETWORK_CODES = new Set([
   "ECONNRESET",
   "ECONNREFUSED",
   "ECONNABORTED",
+  "ECONNECTIONTIMEOUT",
+  "EIDLETIMEOUT",
+  "ERESPONSETIMEOUT",
+  "ETRANSFERTIMEOUT",
   "ETIMEDOUT",
   "ENOTFOUND",
   "EAI_AGAIN",
   "EPIPE",
   "EHOSTUNREACH",
   "ENETUNREACH",
-  "EAI_AGAIN",
-  "EPROTO",
-  "ERR_SSL_PROTOCOL_ERROR",
 ]);
 
 /**
@@ -1053,18 +1161,35 @@ function validatePackument(
   const distTagsRaw = doc["dist-tags"] ?? doc["distTags"];
   if (
     distTagsRaw !== undefined &&
-    (typeof distTagsRaw !== "object" || distTagsRaw === null)
+    (typeof distTagsRaw !== "object" ||
+      distTagsRaw === null ||
+      Array.isArray(distTagsRaw))
   ) {
     bad("dist-tags is not an object");
   }
 
-  const versions: Record<string, PackumentVersion> = {};
+  const versions = Object.create(null) as Record<string, PackumentVersion>;
   for (const [version, value] of Object.entries(
     versionsRaw as Record<string, unknown>,
   )) {
+    if (
+      version === "__proto__" ||
+      version === "constructor" ||
+      version === "prototype"
+    ) {
+      bad("forbidden version key");
+    }
     if (typeof value !== "object" || value === null)
       bad(`version ${version} is not an object`);
     const entry = value as Record<string, unknown>;
+    if (
+      typeof entry["name"] === "string" &&
+      entry["name"].toLowerCase() !== requestedName.toLowerCase()
+    ) {
+      bad(
+        `version ${version} name mismatch: asked for ${requestedName}, got ${entry["name"]}`,
+      );
+    }
     if (entry["version"] !== undefined && entry["version"] !== version) {
       bad(
         `version key ${version} disagrees with entry version ${String(entry["version"])}`,
@@ -1088,11 +1213,14 @@ function validatePackument(
     };
   }
 
-  const distTags: Record<string, string> = {};
+  const distTags = Object.create(null) as Record<string, string>;
   if (distTagsRaw !== undefined) {
     for (const [tag, target] of Object.entries(
       distTagsRaw as Record<string, unknown>,
     )) {
+      if (tag === "__proto__" || tag === "constructor" || tag === "prototype") {
+        bad("forbidden dist-tag key");
+      }
       if (typeof target === "string") distTags[tag] = target;
     }
   }
@@ -1178,8 +1306,22 @@ function safeTransportOptions(
       .map((key) => key.slice(0, key.lastIndexOf(":"))),
   );
   for (const key of scopes) {
-    const scope = new URL(`${new URL(registry).protocol}${key}`);
-    if (!scope.pathname.endsWith("/")) refuse();
+    if (ENCODED_PATH_TRAVERSAL.test(key)) refuse();
+    let scope: URL;
+    try {
+      scope = new URL(`${new URL(registry).protocol}${key}`);
+    } catch {
+      throw refuse();
+    }
+    if (
+      scope.username !== "" ||
+      scope.password !== "" ||
+      scope.search !== "" ||
+      scope.hash !== "" ||
+      !scope.pathname.endsWith("/")
+    ) {
+      refuse();
+    }
     const token = config[`${key}:_authToken`];
     const auth = config[`${key}:_auth`];
     const username = config[`${key}:username`];

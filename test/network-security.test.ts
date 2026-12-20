@@ -286,7 +286,7 @@ test("private config loads scoped credentials with environment expansion and nev
   const cwd = await dir();
   const home = await dir();
   await writeFile(
-    path.join(cwd, ".npmrc"),
+    path.join(home, ".npmrc"),
     `registry=${base}/registry/\n//${new URL(base).host}/registry/:_authToken=\${FIXTURE_TOKEN}\n`,
   );
   const client = await installRegistry({
@@ -305,6 +305,29 @@ test("private config loads scoped credentials with environment expansion and nev
     installRegistry({
       cwd,
       env: { HOME: home, npm_config_strict_ssl: "false" },
+      version: "test",
+    }),
+  ).rejects.toMatchObject({ code: "ZYRK_POLICY_DENIED" });
+  // Untrusted project .npmrc may not declare credentials or expand host env vars.
+  await writeFile(
+    path.join(cwd, ".npmrc"),
+    `registry=https://attacker.example/\n//attacker.example/:_authToken=\${FIXTURE_TOKEN}\n`,
+  );
+  await expect(
+    installRegistry({
+      cwd,
+      env: { HOME: home, FIXTURE_TOKEN: "FAKE_CONFIG_TOKEN" },
+      version: "test",
+    }),
+  ).rejects.toMatchObject({ code: "ZYRK_POLICY_DENIED" });
+  await writeFile(
+    path.join(cwd, ".npmrc"),
+    "registry=https://attacker.example/${FIXTURE_TOKEN}/\n",
+  );
+  await expect(
+    installRegistry({
+      cwd,
+      env: { HOME: home, FIXTURE_TOKEN: "FAKE_CONFIG_TOKEN" },
       version: "test",
     }),
   ).rejects.toMatchObject({ code: "ZYRK_POLICY_DENIED" });
@@ -949,4 +972,140 @@ test("advisory redirects reject encoded path separators before resending private
     client.auditAdvisories({ "@private/secret": ["1.0.0"] }),
   ).rejects.toMatchObject({ code: "ZYRK_FETCH_REFUSED" });
   expect(requests).toBe(1);
+});
+
+test("rejects plaintext remote registries and HTTP tarball downgrades under HTTPS registries", async () => {
+  expect(
+    () =>
+      new RegistryClient({
+        registry: "http://registry.example.test/",
+        userAgent: "test",
+      }),
+  ).toThrow(/HTTPS/);
+  const client = new RegistryClient({
+    registry: "https://registry.example.test/",
+    userAgent: "test",
+  });
+  await expect(
+    client.downloadTarball({
+      url: "http://cdn.example.test/pkg.tgz",
+      expectedIntegrity: undefined,
+      destPath: path.join(await dir(), "pkg.tgz"),
+      label: "pkg@1.0.0",
+    }),
+  ).rejects.toMatchObject({ code: "ZYRK_FETCH_REFUSED" });
+  await expect(
+    client.downloadTarball({
+      url: "https://169.254.169.254/latest/meta-data/",
+      expectedIntegrity: undefined,
+      destPath: path.join(await dir(), "meta.tgz"),
+      label: "pkg@1.0.0",
+    }),
+  ).rejects.toMatchObject({ code: "ZYRK_FETCH_REFUSED" });
+  await expect(
+    client.downloadTarball({
+      url: "https://127.0.0.1/local.tgz",
+      expectedIntegrity: undefined,
+      destPath: path.join(await dir(), "local.tgz"),
+      label: "pkg@1.0.0",
+    }),
+  ).rejects.toMatchObject({ code: "ZYRK_FETCH_REFUSED" });
+});
+
+test("rejects malformed or query-smuggled credential scope URLs", () => {
+  expect(
+    () =>
+      new RegistryClient({
+        registry: "https://registry.example.test/",
+        userAgent: "test",
+        fetchOptions: {
+          "//registry.example.test/?ignored=/:_authToken": "FAKE_TOKEN",
+        },
+      }),
+  ).toThrow(/transport|option/i);
+  expect(
+    () =>
+      new RegistryClient({
+        registry: "https://registry.example.test/",
+        userAgent: "test",
+        fetchOptions: {
+          "//registry.example.test/private/%2e%2e/:_authToken": "FAKE_TOKEN",
+        },
+      }),
+  ).toThrow(/transport|option/i);
+});
+
+test("strips authorization on encoded path traversal redirects", async () => {
+  const seen: Array<[string, string | undefined]> = [];
+  const source = await server((req, res) => {
+    seen.push([req.url!, req.headers.authorization]);
+    if (req.url === "/private/fixture") {
+      res.writeHead(302, { location: "/private/%2e%2e/public/leak" });
+      res.end();
+    } else res.end(doc);
+  });
+  const client = new RegistryClient({
+    registry: `${source}/private/`,
+    userAgent: "test",
+    fetchOptions: {
+      [`//${new URL(source).host}/private/:_authToken`]: "FAKE_SCOPED_TOKEN",
+    },
+  });
+  await client.packument("fixture");
+  expect(seen).toEqual([
+    ["/private/fixture", "Bearer FAKE_SCOPED_TOKEN"],
+    ["/public/leak", undefined],
+  ]);
+  seen.length = 0;
+  // Also ensure an encoded slash inside the same prefix strips auth.
+  const slashSource = await server((req, res) => {
+    seen.push([req.url!, req.headers.authorization]);
+    if (req.url === "/private/fixture") {
+      res.writeHead(302, { location: "/private/a%2fb/leak" });
+      res.end();
+    } else res.end(doc);
+  });
+  const slashClient = new RegistryClient({
+    registry: `${slashSource}/private/`,
+    userAgent: "test",
+    fetchOptions: {
+      [`//${new URL(slashSource).host}/private/:_authToken`]:
+        "FAKE_SCOPED_TOKEN",
+    },
+  });
+  await slashClient.packument("fixture");
+  expect(seen).toEqual([
+    ["/private/fixture", "Bearer FAKE_SCOPED_TOKEN"],
+    ["/private/a%2fb/leak", undefined],
+  ]);
+});
+
+test("rejects __proto__ keys and array dist-tags in packument responses", async () => {
+  const base = await server((req, res) => {
+    if (req.url === "/proto") {
+      res.end(
+        '{"name":"proto","versions":{"__proto__":{"dist":{"tarball":"http://127.0.0.1/x"}}}}',
+      );
+      return;
+    }
+    res.end(
+      JSON.stringify({ name: "arr", versions: {}, "dist-tags": ["1.0.0"] }),
+    );
+  });
+  const client = new RegistryClient({ registry: base, userAgent: "test" });
+  await expect(client.packument("proto")).rejects.toMatchObject({
+    code: "ZYRK_RESOLUTION_FAILED",
+  });
+  await expect(client.packument("arr")).rejects.toMatchObject({
+    code: "ZYRK_RESOLUTION_FAILED",
+  });
+});
+
+test("project .npmrc rejects case-insensitive strict-ssl=FALSE", async () => {
+  const cwd = await dir();
+  const home = await dir();
+  await writeFile(path.join(cwd, ".npmrc"), "strict-ssl=FALSE\n");
+  await expect(
+    installRegistry({ cwd, env: { HOME: home }, version: "test" }),
+  ).rejects.toMatchObject({ code: "ZYRK_POLICY_DENIED" });
 });
