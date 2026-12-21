@@ -15,27 +15,8 @@ import { sourceIdOf } from "../util/hash.ts";
 import { CONTEXT_CANONICALIZATION_VERSION } from "../version.ts";
 import { createGraphDoc } from "../store/graph.ts";
 
-export function packageName(name: string): boolean {
-  return (
-    /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name) &&
-    !["node_modules", "__proto__", "constructor", "prototype"].includes(name) &&
-    name.length <= 214
-  );
-}
-export function cleanUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (
-      ["https:", "http:"].includes(url.protocol) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash
-    );
-  } catch {
-    return false;
-  }
-}
+import { packageName, cleanUrl } from "../util/common.ts";
+export { packageName, cleanUrl };
 export function lockMismatch(why: string): ZyrkError {
   return new ZyrkError(
     "ZYRK_LOCK_MISMATCH",

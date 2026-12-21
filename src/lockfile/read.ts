@@ -17,7 +17,7 @@ import {
   type NpmLockDoc,
   type ZyrkLockExtension,
 } from "./types.ts";
-import { packageName } from "../install/lock.ts";
+import { packageName } from "../util/common.ts";
 
 export type ReadLockResult = {
   path: string;

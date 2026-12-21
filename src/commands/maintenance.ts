@@ -21,6 +21,7 @@ import {
   scriptPolicyFingerprint,
 } from "../lockfile/fingerprints.ts";
 import { lockedGraph, lockMismatch } from "../install/lock.ts";
+import { isPlainObject } from "../util/common.ts";
 
 const severities = ["info", "low", "moderate", "high", "critical"] as const;
 type Severity = (typeof severities)[number];
@@ -37,9 +38,7 @@ export type AuditResult = {
   thresholdExceeded: boolean;
   warnings: string[];
 };
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const object = isPlainObject;
 function usage(reason: string): ZyrkError {
   return new ZyrkError("ZYRK_USAGE", `Cannot run maintenance: ${reason}.`, {
     remedy:
@@ -47,7 +46,7 @@ function usage(reason: string): ZyrkError {
   });
 }
 export async function runMaintenanceCommand(options: {
-  command: "audit" | "fetch" | "repair";
+  command: "audit" | "fetch";
   args: readonly string[];
   projectDir: string;
   store: Store;
@@ -71,19 +70,6 @@ export async function runMaintenanceCommand(options: {
     } else if (arg.startsWith("--audit-level=") && options.command === "audit")
       threshold = arg.slice(14);
     else throw usage("an unsupported option or argument was supplied");
-  }
-  if (options.command === "repair") {
-    if (options.args.some((arg) => arg !== "--offline"))
-      throw usage("repair accepts only --offline");
-    return installProject({
-      projectDir: options.projectDir,
-      store: options.store,
-      registry: options.registry,
-      frozen: true,
-      repair: true,
-      offline,
-      ...(options.env ? { env: options.env } : {}),
-    });
   }
   if (options.command === "fetch") {
     if (!frozen) throw usage("fetch requires --frozen-lockfile");

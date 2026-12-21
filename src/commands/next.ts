@@ -37,7 +37,8 @@ const RUNTIME = `// Local paths are discovered at Next startup, never committed 
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const canonical = value => JSON.stringify(value && typeof value === "object" ? Array.isArray(value) ? value.map(v => JSON.parse(canonical(v))) : Object.fromEntries(Object.keys(value).sort().map(k => [k, JSON.parse(canonical(value[k]))])) : value);
+const sortKeys = value => value && typeof value === "object" ? (Array.isArray(value) ? value.map(sortKeys) : Object.fromEntries(Object.keys(value).sort().map(k => [k, sortKeys(value[k])]))) : value;
+const canonical = value => JSON.stringify(sortKeys(value));
 const inside = (root, file) => { const relative = path.relative(root, file); return relative === "" || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)); };
 module.exports = (configuration, directory) => async (phase, context) => {
   if (process.platform === "win32") throw new Error("zyrk Turbopack Windows support has not passed its compatibility gate.");
@@ -77,11 +78,8 @@ function wrapper(name: string, esm: boolean): string {
   const importedOriginal = name.endsWith(".ts")
     ? original.slice(0, -3)
     : original;
-  const directory =
-    name.endsWith(".mjs") || name.endsWith(".js")
-      ? 'fileURLToPath(new URL(".", import.meta.url))'
-      : "__dirname";
-  return `${MARKER}${directory === "__dirname" ? "" : 'import { fileURLToPath } from "node:url";\n'}import original from "./${importedOriginal}";\nimport withZyrkTurbopack from "./${HELPER}";\n\nexport default withZyrkTurbopack(original, ${directory});\n`;
+  const directory = 'fileURLToPath(new URL(".", import.meta.url))';
+  return `${MARKER}import { fileURLToPath } from "node:url";\nimport original from "./${importedOriginal}";\nimport withZyrkTurbopack from "./${HELPER}";\n\nexport default withZyrkTurbopack(original, ${directory});\n`;
 }
 export async function runNextCommand(options: {
   args: readonly string[];

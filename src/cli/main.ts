@@ -969,8 +969,6 @@ export async function runCli(options: RunCliOptions): Promise<number> {
     !parsed.version &&
     (parsed.command === "install" || parsed.command === "i")
   ) {
-    if (isGlobalInstallRequest(parsed.command, parsed.commandArgs, options.env))
-      return emit(fail(globalInstallError(parsed.command), parsed));
     const progress = createInstallProgress(options.stderr, parsed.json, {
       color: options.env.NO_COLOR === undefined && options.env.TERM !== "dumb",
     });
@@ -1161,7 +1159,7 @@ export async function runCli(options: RunCliOptions): Promise<number> {
     }
   }
 
-  // Project commands: run, exec, list, why, doctor, repair
+  // Project commands: run, exec, list, why, doctor
   if (
     !parsed.help &&
     !parsed.version &&
@@ -1169,8 +1167,7 @@ export async function runCli(options: RunCliOptions): Promise<number> {
       parsed.command === "exec" ||
       parsed.command === "list" ||
       parsed.command === "why" ||
-      parsed.command === "doctor" ||
-      parsed.command === "repair")
+      parsed.command === "doctor")
   ) {
     try {
       return await runProjectCommand({

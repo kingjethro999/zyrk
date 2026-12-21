@@ -14,6 +14,7 @@ import { modeClassOf, sha512Hex } from "../util/hash.ts";
 import { canonicalJson } from "../util/json.ts";
 import { randomId } from "../util/ids.ts";
 import { acquireLock } from "../util/locks.ts";
+import { containsCredentialPattern } from "../util/common.ts";
 
 type Change = {
   path: string;
@@ -90,12 +91,7 @@ async function safeParent(root: string, relativePath: string, create: boolean) {
   return path.join(root, ...relativePath.split("/"));
 }
 function scanSecrets(bytes: Buffer) {
-  const text = bytes.toString("utf8");
-  if (
-    /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\bnpm_[A-Za-z0-9]{20,}|\bgh[pousr]_[A-Za-z0-9]{20,}|https?:\/\/[^\s/@]+:[^\s/@]+@/.test(
-      text,
-    )
-  )
+  if (containsCredentialPattern(bytes.toString("utf8")))
     fail("patch contains credential-like content");
 }
 

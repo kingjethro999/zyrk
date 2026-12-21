@@ -10,7 +10,7 @@
 import npa from "npm-package-arg";
 import { SemVer } from "semver";
 import { ZyrkError } from "../errors.ts";
-import { packageName } from "../install/lock.ts";
+import { packageName } from "../util/common.ts";
 
 export type RequirementKind = "exact" | "range" | "tag" | "alias";
 

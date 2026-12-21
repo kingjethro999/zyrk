@@ -21,7 +21,7 @@ import {
 } from "../util/fsx.ts";
 import { randomId } from "../util/ids.ts";
 import { canonicalJson } from "../util/json.ts";
-import { packageName } from "../install/lock.ts";
+import { packageName } from "../util/common.ts";
 
 /**
  * Project projection: direct dependency links plus `.bin` and install state

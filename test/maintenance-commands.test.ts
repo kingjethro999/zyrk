@@ -107,7 +107,7 @@ async function manifest(extra: Record<string, unknown> = {}) {
 function install(lockfileOnly = false) {
   return installProject({ projectDir: project, store, registry, lockfileOnly });
 }
-function command(command: "audit" | "fetch" | "repair", ...args: string[]) {
+function command(command: "audit" | "fetch", ...args: string[]) {
   return runMaintenanceCommand({
     command,
     args,
@@ -254,7 +254,15 @@ it("rejects unsupported maintenance arguments and repair without a lock", async 
   await expect(command("audit", "--audit-level=invalid")).rejects.toMatchObject(
     { code: "ZYRK_USAGE" },
   );
-  await expect(command("repair")).rejects.toMatchObject({
+  await expect(
+    installProject({
+      projectDir: project,
+      store,
+      registry,
+      frozen: true,
+      repair: true,
+    }),
+  ).rejects.toMatchObject({
     code: "ZYRK_LOCK_MISMATCH",
   });
   expect(posted).toEqual([]);

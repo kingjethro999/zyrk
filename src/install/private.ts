@@ -33,6 +33,8 @@ import { openStoreDb } from "../store/db.ts";
 import { superviseChild } from "../util/proc.ts";
 import { redactSecrets } from "../log.ts";
 import { acquireLock } from "../util/locks.ts";
+import { isPlainObject, shellQuote } from "../util/common.ts";
+import { validateScriptPolicy } from "./policy.ts";
 
 export type BuildCandidate = {
   key: string;
@@ -68,9 +70,7 @@ function fail(message: string): never {
       "Review the exact candidate with zyrk approve-builds, then explicitly approve its package names. Mandatory denials cannot be overridden.",
   });
 }
-function object(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
+const object = isPlainObject;
 export async function candidates(
   nodes: readonly ResolvedOccurrence[],
   dirs: ReadonlyMap<string, string>,
@@ -122,21 +122,11 @@ export async function candidates(
   return builds;
 }
 function denied(table: unknown, build: BuildCandidate): boolean {
-  if (table === undefined) return false;
-  if (
-    !object(table) ||
-    Object.keys(table).some((k) => !["default", "allow", "deny"].includes(k)) ||
-    (table.default !== undefined && table.default !== "deny") ||
-    [table.allow, table.deny].some(
-      (v) =>
-        v !== undefined &&
-        (!Array.isArray(v) || v.some((x) => typeof x !== "string")),
-    )
-  )
-    fail("Unsupported script policy cannot be enforced safely.");
+  const validated = validateScriptPolicy(table, fail);
+  if (!validated) return false;
   return (
-    Array.isArray(table.deny) &&
-    table.deny.some(
+    Array.isArray(validated.deny) &&
+    validated.deny.some(
       (rule) =>
         rule === "*" ||
         rule === build.name ||
@@ -747,9 +737,7 @@ export async function pruneSupersededGenerations(options: {
     db.close();
   }
 }
-function quote(v: string): string {
-  return "'" + v.replaceAll("'", "'\\''") + "'";
-}
+const quote = shellQuote;
 
 const SAFE_BUILD_ENV_EXACT = new Set([
   "PATH",

@@ -4,7 +4,7 @@ import { intersects, validRange } from "semver";
 import { ZyrkError } from "../errors.ts";
 import type { ManifestDeclaration } from "../lockfile/fingerprints.ts";
 import { parseRequirement } from "./spec.ts";
-import { packageName } from "../install/lock.ts";
+import { packageName } from "../util/common.ts";
 export type OverrideContext = {
   readonly id: string;
   readonly name?: string;

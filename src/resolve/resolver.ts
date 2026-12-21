@@ -31,7 +31,7 @@ import {
 import { sha512Hex, sourceIdOf } from "../util/hash.ts";
 import { isCanonicalStrongSri } from "../util/integrity.ts";
 import { canonicalJson } from "../util/json.ts";
-import { cleanUrl } from "../install/lock.ts";
+import { cleanUrl } from "../util/common.ts";
 import {
   createRootOverrides,
   type OverridePolicy,
