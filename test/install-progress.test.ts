@@ -362,3 +362,44 @@ it("never wraps the live line and leaves no tick for a failed stage", () => {
   expect(output).not.toContain("✓");
   expect(output).not.toContain("\n");
 });
+
+it("renders realizing progress counts and reused facts in animated, static TTY, and plain modes", () => {
+  const animatedChunks: string[] = [];
+  const animated = createInstallProgress(
+    { isTTY: true, columns: 120, write: (s) => animatedChunks.push(s) },
+    false,
+    { color: false, motion: true },
+  );
+  animated.update({ phase: "realizing", completed: 5, total: 10, reused: 4 });
+  animated.update({ phase: "linking" });
+  animated.close();
+  const animatedOut = animatedChunks.join("");
+  expect(animatedOut).toContain(
+    `Preparing shared realizations  ${"━".repeat(11)}${"─".repeat(11)}  5/10 · reused 4`,
+  );
+  expect(animatedOut).toContain(
+    "✓ Prepared shared realizations  5/10 · reused 4",
+  );
+
+  const ttyChunks: string[] = [];
+  const tty = createInstallProgress(
+    { isTTY: true, write: (s) => ttyChunks.push(s) },
+    false,
+    { color: false },
+  );
+  tty.update({ phase: "realizing", completed: 3, total: 6, reused: 2 });
+  tty.close();
+  expect(ttyChunks.join("")).toContain("Realizing contexts 3/6 · reused 2");
+
+  const plainChunks: string[] = [];
+  const plain = createInstallProgress(
+    { write: (s) => plainChunks.push(s) },
+    false,
+  );
+  plain.update({ phase: "realizing", completed: 3, total: 6, reused: 2 });
+  plain.close();
+  expect(plainChunks.join("")).toContain(
+    "zyrk: Preparing shared realizations (3/6) — reused 2",
+  );
+  expect(plainChunks.join("")).not.toContain("downloaded");
+});

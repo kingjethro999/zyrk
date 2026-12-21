@@ -48,7 +48,11 @@ import { isErrno } from "../util/fsx.ts";
 import { committedMode } from "../util/hash.ts";
 import { computeContextIds, type GraphDoc, type GraphNode } from "./graph.ts";
 import { Store } from "./layout.ts";
-import { readSourceManifest, type ManifestEntry } from "./manifests.ts";
+import {
+  readSourceManifest,
+  type ManifestEntry,
+  type SourceManifestDoc,
+} from "./manifests.ts";
 import {
   packageDirIn,
   selectRealizationDirs,
@@ -374,6 +378,8 @@ export type VerifyRealizationOptions = {
   readBuffer?: Buffer;
   /** When supplied, manifest file checks are queued for parallel batch verification. */
   collectFileTasks?: FileVerifyTask[];
+  /** Optional pre-parsed source manifests keyed by sourceId to avoid redundant disk reads. */
+  manifestCache?: ReadonlyMap<string, SourceManifestDoc>;
 };
 
 export async function verifyRealization(
@@ -417,6 +423,7 @@ export async function verifyRealization(
     byKey,
     options.readBuffer,
     options.collectFileTasks,
+    options.manifestCache,
   );
   await checker.run();
 }
@@ -434,6 +441,8 @@ class RealizationChecker {
   private readonly directories: ReadonlyMap<string, string>;
   private readonly readBuffer: Buffer;
   private readonly collectFileTasks: FileVerifyTask[] | undefined;
+  private readonly manifestCache:
+    ReadonlyMap<string, SourceManifestDoc> | undefined;
   /** Absolute nested/sibling link path -> exact expected target text. */
   private readonly expectedLinks: SlotMap = new Map();
   /** Edge names routed into the package's nested node_modules slot. */
@@ -451,6 +460,7 @@ class RealizationChecker {
     byKey: ReadonlyMap<string, GraphNode>,
     readBuffer?: Buffer,
     collectFileTasks?: FileVerifyTask[],
+    manifestCache?: ReadonlyMap<string, SourceManifestDoc>,
   ) {
     this.store = store;
     this.node = node;
@@ -462,6 +472,7 @@ class RealizationChecker {
     this.byKey = byKey;
     this.readBuffer = readBuffer ?? Buffer.allocUnsafe(65536);
     this.collectFileTasks = collectFileTasks;
+    this.manifestCache = manifestCache;
   }
 
   async run(): Promise<void> {
@@ -530,14 +541,16 @@ class RealizationChecker {
   }
 
   private async readManifest(): Promise<ManifestEntry[]> {
-    let doc;
-    try {
-      doc = await readSourceManifest(this.store, this.node.sourceId);
-    } catch (error) {
-      throw this.corrupt("source manifest is missing or invalid", {
-        sourceId: this.node.sourceId,
-        cause: error instanceof Error ? error.message : String(error),
-      });
+    let doc = this.manifestCache?.get(this.node.sourceId);
+    if (doc === undefined) {
+      try {
+        doc = await readSourceManifest(this.store, this.node.sourceId);
+      } catch (error) {
+        throw this.corrupt("source manifest is missing or invalid", {
+          sourceId: this.node.sourceId,
+          cause: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     const manifest = doc.manifest;
     if (

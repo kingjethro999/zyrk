@@ -43,7 +43,11 @@ import { lockMismatch } from "./lock.ts";
 import { createFetchOperation } from "../fetch/package.ts";
 import { extractTarball } from "../extract/tarball.ts";
 import { commitExtractedSource } from "../store/source.ts";
-import { readSourceManifest, sourceManifestPath } from "../store/manifests.ts";
+import {
+  readSourceManifest,
+  sourceManifestPath,
+  type SourceManifestDoc,
+} from "../store/manifests.ts";
 import { objectPathFor, verifyObjectPayload } from "../store/objects.ts";
 import {
   realizeGraph,
@@ -426,68 +430,113 @@ export async function installWorkspaceProject(
         })
       : undefined;
     const uniqueSources = new Map(nodes.map((n) => [n.sourceId, n]));
+    const uniqueSourceNodes = [...uniqueSources.values()];
     const progress = sourceProgress(options.onProgress, uniqueSources.size);
     options.onProgress?.({
       phase: "fetching",
       completed: 0,
       total: uniqueSources.size,
     });
-    for (const node of uniqueSources.values()) {
+    const manifestCache = new Map<string, SourceManifestDoc>();
+    const runPool = async <T>(
+      items: readonly T[],
+      limit: number,
+      fn: (item: T) => Promise<void>,
+    ): Promise<void> => {
+      if (items.length === 0) return;
+      const concurrency = Math.min(items.length, limit);
+      let next = 0;
+      let failed = false;
+      let firstError: unknown;
+      const worker = async (): Promise<void> => {
+        for (;;) {
+          if (failed) return;
+          const idx = next;
+          if (idx >= items.length) return;
+          next += 1;
+          try {
+            await fn(items[idx]!);
+          } catch (err) {
+            if (!failed) {
+              failed = true;
+              firstError = err;
+            }
+            return;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      if (failed) throw firstError;
+    };
+    const cachedNodes: typeof uniqueSourceNodes = [];
+    const missingNodes: typeof uniqueSourceNodes = [];
+    await runPool(uniqueSourceNodes, 16, async (node) => {
       operation.operation.checkpoint();
-      const cached = await pathExists(
-        sourceManifestPath(options.store, node.sourceId),
-      );
-      if (!cached) {
-        if (options.offline)
-          throw new ZyrkError(
-            "ZYRK_OFFLINE_MISSING",
-            `Verified workspace dependency ${node.name}@${node.version} is missing.`,
-            {
-              remedy:
-                "Fetch the exact locked sources online before retrying offline.",
-            },
-          );
-        const downloadProgress = progress.downloading(node);
-        const archive = path.join(txn.dir, `${node.sourceId}.tgz`),
-          download = await options.registry
-            .forPackage(node.name)
-            .downloadTarball({
-              url: node.tarballUrl,
-              expectedIntegrity: node.integrity,
-              destPath: archive,
-              label: `${node.name}@${node.version}`,
-              signal: operation.operation.signal,
-              onBytes(bytes) {
-                operation.operation.consumeArchiveBytes(bytes);
-                downloadProgress(bytes);
-              },
-            });
-        const extraction = await extractTarball({
-          limits: options.extractBudget!,
-          tarballPath: archive,
-          destDir: path.join(txn.dir, node.sourceId),
-          signal: operation.operation.signal,
-          onExpandedBytes: operation.operation.consumeExpandedBytes,
-        });
-        const source = await commitExtractedSource({
-          store: options.store,
-          extraction,
-          name: node.name,
-          version: node.version,
-          origin: node.origin,
-          integrity: download.verifiedSri,
-          archiveBytes: download.bytes,
-        });
-        if (source.sourceId !== node.sourceId)
-          throw lockMismatch("workspace archive identity differs");
-        await rm(archive, { force: true });
+      if (await pathExists(sourceManifestPath(options.store, node.sourceId))) {
+        cachedNodes.push(node);
+      } else {
+        missingNodes.push(node);
       }
-      assertSupportedSourcePayload(
-        node,
-        await readSourceManifest(options.store, node.sourceId),
+    });
+    if (options.offline && missingNodes.length > 0) {
+      const node = missingNodes[0]!;
+      throw new ZyrkError(
+        "ZYRK_OFFLINE_MISSING",
+        `Verified workspace dependency ${node.name}@${node.version} is missing.`,
+        {
+          remedy:
+            "Fetch the exact locked sources online before retrying offline.",
+        },
       );
-      progress.verified(node, cached ? "reused" : "downloaded");
     }
+    await runPool(cachedNodes, 16, async (node) => {
+      operation.operation.checkpoint();
+      const doc = await readSourceManifest(options.store, node.sourceId);
+      assertSupportedSourcePayload(node, doc);
+      manifestCache.set(node.sourceId, doc);
+      progress.verified(node, "reused");
+    });
+    await runPool(missingNodes, 8, async (node) => {
+      operation.operation.checkpoint();
+      const downloadProgress = progress.downloading(node);
+      const archive = path.join(txn!.dir, `${node.sourceId}.tgz`),
+        download = await options.registry
+          .forPackage(node.name)
+          .downloadTarball({
+            url: node.tarballUrl,
+            expectedIntegrity: node.integrity,
+            destPath: archive,
+            label: `${node.name}@${node.version}`,
+            signal: operation.operation.signal,
+            onBytes(bytes) {
+              operation.operation.consumeArchiveBytes(bytes);
+              downloadProgress(bytes);
+            },
+          });
+      const extraction = await extractTarball({
+        limits: options.extractBudget!,
+        tarballPath: archive,
+        destDir: path.join(txn!.dir, node.sourceId),
+        signal: operation.operation.signal,
+        onExpandedBytes: operation.operation.consumeExpandedBytes,
+      });
+      const source = await commitExtractedSource({
+        store: options.store,
+        extraction,
+        name: node.name,
+        version: node.version,
+        origin: node.origin,
+        integrity: download.verifiedSri,
+        archiveBytes: download.bytes,
+      });
+      if (source.sourceId !== node.sourceId)
+        throw lockMismatch("workspace archive identity differs");
+      await rm(archive, { force: true });
+      const doc = await readSourceManifest(options.store, node.sourceId);
+      assertSupportedSourcePayload(node, doc);
+      manifestCache.set(node.sourceId, doc);
+      progress.verified(node, "downloaded");
+    });
     if (options.fetchOnly)
       return {
         readiness: "fetched",
@@ -499,6 +548,14 @@ export async function installWorkspaceProject(
     const shared = await realizeGraph({
         store: options.store,
         graph: pureGraph,
+        manifestCache,
+        onProgress: (p) =>
+          options.onProgress?.({
+            phase: "realizing",
+            completed: p.completed,
+            total: p.total,
+            reused: p.reused,
+          }),
         ...(repair ? { instanceSuffix: repair.instanceSuffix } : {}),
       }),
       realized: RealizeResult = {

@@ -13,7 +13,7 @@ import type { Logger } from "../log.ts";
 import { fsyncDir, mkdirp, pathExists, rmrfNoFollow } from "../util/fsx.ts";
 import { computeContextIds, type GraphDoc, type GraphNode } from "./graph.ts";
 import { Store } from "./layout.ts";
-import { readSourceManifest } from "./manifests.ts";
+import { readSourceManifest, type SourceManifestDoc } from "./manifests.ts";
 import { objectPathFor, verifyObjectPayload } from "./objects.ts";
 import {
   packageDirIn,
@@ -69,6 +69,15 @@ export async function realizeGraph(options: {
   verifyPayloads?: boolean;
   /** Rebuild every selected physical instance; semantic context IDs stay unchanged. */
   instanceSuffix?: string;
+  /** Optional pre-parsed source manifests keyed by sourceId to avoid redundant disk reads. */
+  manifestCache?: ReadonlyMap<string, SourceManifestDoc>;
+  /** Optional progress callback emitted per unique context realized or verified. */
+  onProgress?: (event: {
+    completed: number;
+    total: number;
+    reused: number;
+    created: number;
+  }) => void;
 }): Promise<RealizeResult> {
   const { store, graph } = options;
   const verify = options.verifyPayloads !== false;
@@ -135,6 +144,18 @@ export async function realizeGraph(options: {
 
   const outcomeByContext = new Map<string, "created" | "reused">();
   const pendingFileTasks: FileVerifyTask[] = [];
+  let completedCount = 0;
+  let reusedCount = 0;
+  let createdCount = 0;
+  const emitProgress = (): void => {
+    options.onProgress?.({
+      completed: completedCount,
+      total: uniqueTasks.length,
+      reused: reusedCount,
+      created: createdCount,
+    });
+  };
+  if (uniqueTasks.length > 0) emitProgress();
   const txn = await Transaction.begin(store, "realize");
   let committed = false;
   try {
@@ -170,9 +191,15 @@ export async function realizeGraph(options: {
                 directoriesValidated: true,
                 readBuffer,
                 collectFileTasks: pendingFileTasks,
+                ...(options.manifestCache !== undefined
+                  ? { manifestCache: options.manifestCache }
+                  : {}),
               });
             }
             outcomeByContext.set(task.contextId, "reused");
+            completedCount += 1;
+            reusedCount += 1;
+            emitProgress();
             continue;
           }
 
@@ -190,6 +217,9 @@ export async function realizeGraph(options: {
             stagingContext,
             verify,
             readBuffer,
+            ...(options.manifestCache !== undefined
+              ? { manifestCache: options.manifestCache }
+              : {}),
           });
           const published = await publishRealization(
             task.contextDir,
@@ -209,11 +239,20 @@ export async function realizeGraph(options: {
               directoriesValidated: true,
               readBuffer,
               collectFileTasks: pendingFileTasks,
+              ...(options.manifestCache !== undefined
+                ? { manifestCache: options.manifestCache }
+                : {}),
             });
             outcomeByContext.set(task.contextId, "reused");
+            completedCount += 1;
+            reusedCount += 1;
+            emitProgress();
             continue;
           }
           outcomeByContext.set(task.contextId, "created");
+          completedCount += 1;
+          createdCount += 1;
+          emitProgress();
         } catch (error) {
           if (!failed) {
             failed = true;
@@ -266,6 +305,7 @@ async function buildRealization(options: {
   stagingContext: string;
   verify: boolean;
   readBuffer: Buffer;
+  manifestCache?: ReadonlyMap<string, SourceManifestDoc>;
 }): Promise<void> {
   const {
     store,
@@ -275,9 +315,12 @@ async function buildRealization(options: {
     stagingContext,
     verify,
     readBuffer,
+    manifestCache,
   } = options;
 
-  const manifestDoc = await readSourceManifest(store, node.sourceId);
+  const manifestDoc =
+    manifestCache?.get(node.sourceId) ??
+    (await readSourceManifest(store, node.sourceId));
   const manifest = manifestDoc.manifest;
   if (manifest.name !== node.name || manifest.version !== node.version) {
     throw new ZyrkError(

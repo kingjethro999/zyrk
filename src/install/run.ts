@@ -41,7 +41,11 @@ import { extractTarball } from "../extract/tarball.ts";
 import { commitExtractedSource } from "../store/source.ts";
 import { Store } from "../store/layout.ts";
 import { Transaction } from "../store/txn.ts";
-import { readSourceManifest, sourceManifestPath } from "../store/manifests.ts";
+import {
+  readSourceManifest,
+  sourceManifestPath,
+  type SourceManifestDoc,
+} from "../store/manifests.ts";
 import { realizeGraph, selectRealizationDirs } from "../store/realize.ts";
 import { createGraphDoc, graphHash } from "../store/graph.ts";
 import {
@@ -804,25 +808,70 @@ export async function installProject(
         })
       : undefined;
     const unique = new Map(activeNodes.map((n) => [n.sourceId, n]));
+    const uniqueNodes = [...unique.values()];
     const progress = sourceProgress(options.onProgress, unique.size);
     options.onProgress?.({
       phase: "fetching",
       completed: 0,
       total: unique.size,
     });
-    for (const node of unique.values()) {
+    const manifestCache = new Map<string, SourceManifestDoc>();
+    const runPool = async <T>(
+      items: readonly T[],
+      limit: number,
+      fn: (item: T) => Promise<void>,
+    ): Promise<void> => {
+      if (items.length === 0) return;
+      const concurrency = Math.min(items.length, limit);
+      let next = 0;
+      let failed = false;
+      let firstError: unknown;
+      const worker = async (): Promise<void> => {
+        for (;;) {
+          if (failed) return;
+          const idx = next;
+          if (idx >= items.length) return;
+          next += 1;
+          try {
+            await fn(items[idx]!);
+          } catch (err) {
+            if (!failed) {
+              failed = true;
+              firstError = err;
+            }
+            return;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      if (failed) throw firstError;
+    };
+    const cachedNodes: typeof uniqueNodes = [];
+    const missingNodes: typeof uniqueNodes = [];
+    await runPool(uniqueNodes, 16, async (node) => {
       operation.operation.checkpoint();
       if (await pathExists(sourceManifestPath(options.store, node.sourceId))) {
-        await readSourceManifest(options.store, node.sourceId);
-        progress.verified(node, "reused");
-        continue;
+        cachedNodes.push(node);
+      } else {
+        missingNodes.push(node);
       }
-      if (options.offline)
-        throw error(
-          "ZYRK_OFFLINE_MISSING",
-          `Verified source for ${node.name}@${node.version} is missing from the store.`,
-        );
-      const tarball = path.join(txn.dir, `${node.sourceId}.tgz`);
+    });
+    if (options.offline && missingNodes.length > 0) {
+      const node = missingNodes[0]!;
+      throw error(
+        "ZYRK_OFFLINE_MISSING",
+        `Verified source for ${node.name}@${node.version} is missing from the store.`,
+      );
+    }
+    await runPool(cachedNodes, 16, async (node) => {
+      operation.operation.checkpoint();
+      const doc = await readSourceManifest(options.store, node.sourceId);
+      manifestCache.set(node.sourceId, doc);
+      progress.verified(node, "reused");
+    });
+    await runPool(missingNodes, 8, async (node) => {
+      operation.operation.checkpoint();
+      const tarball = path.join(txn!.dir, `${node.sourceId}.tgz`);
       const downloadProgress = progress.downloading(node);
       const download = await options.registry
         .forPackage(node.name)
@@ -842,7 +891,7 @@ export async function installProject(
         signal: operation.operation.signal,
         onExpandedBytes: operation.operation.consumeExpandedBytes,
         tarballPath: tarball,
-        destDir: path.join(txn.dir, node.sourceId),
+        destDir: path.join(txn!.dir, node.sourceId),
       });
       const source = await commitExtractedSource({
         store: options.store,
@@ -858,13 +907,12 @@ export async function installProject(
           "download identity disagrees with the locked source",
         );
       await rm(tarball, { force: true });
+      const doc = await readSourceManifest(options.store, node.sourceId);
+      manifestCache.set(node.sourceId, doc);
       progress.verified(node, "downloaded");
-    }
-    for (const node of unique.values())
-      assertSupportedSourcePayload(
-        node,
-        await readSourceManifest(options.store, node.sourceId),
-      );
+    });
+    for (const node of uniqueNodes)
+      assertSupportedSourcePayload(node, manifestCache.get(node.sourceId)!);
     await txn.setState("sources-committed");
     if (options.fetchOnly)
       return {
@@ -880,6 +928,14 @@ export async function installProject(
     const sharedRealized = await realizeGraph({
       store: options.store,
       graph,
+      manifestCache,
+      onProgress: (p) =>
+        options.onProgress?.({
+          phase: "realizing",
+          completed: p.completed,
+          total: p.total,
+          reused: p.reused,
+        }),
       ...(repair ? { instanceSuffix: repair.instanceSuffix } : {}),
     });
     let realized = sharedRealized;

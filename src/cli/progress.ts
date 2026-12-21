@@ -219,6 +219,12 @@ export function createInstallProgress(
       if (counted) current.ratio = (event.completed ?? 0) / event.total!;
       current.facts = `${counted ?? event.completed ?? 0} · reused ${event.reused ?? 0} · downloaded ${event.downloaded ?? 0}`;
       current.detail = current.facts;
+    } else if (event.phase === "realizing" && counted) {
+      current.ratio = (event.completed ?? 0) / event.total!;
+      const reusedPart =
+        event.reused !== undefined ? ` · reused ${event.reused}` : "";
+      current.facts = `${counted}${reusedPart}`;
+      current.detail = current.facts;
     } else if (event.phase === "building" && counted) {
       current.ratio = (event.completed ?? 0) / event.total!;
       current.facts = `${counted} packages materialized`;
@@ -296,6 +302,13 @@ export function createInstallProgress(
           write(`\r\u001b[2K${dim(status)}`);
           statusLine = true;
         }
+        if (event.phase === "realizing" && event.total !== undefined) {
+          const reusedPart =
+            event.reused !== undefined ? ` · reused ${event.reused}` : "";
+          const status = `  Realizing contexts ${event.completed ?? 0}/${event.total}${reusedPart}`;
+          write(`\r\u001b[2K${dim(status)}`);
+          statusLine = true;
+        }
         if (event.phase === "building" && event.total !== undefined) {
           const status = `  Preparing private graph: ${event.completed ?? 0}/${event.total} packages materialized`;
           write(`\r\u001b[2K${dim(status)}`);
@@ -313,7 +326,9 @@ export function createInstallProgress(
           : ` (${event.completed ?? 0}/${event.total})`) +
         (event.reused === undefined
           ? ""
-          : ` — reused ${event.reused}, downloaded ${event.downloaded ?? 0}`);
+          : event.phase === "realizing"
+            ? ` — reused ${event.reused}`
+            : ` — reused ${event.reused}, downloaded ${event.downloaded ?? 0}`);
       const newStage = stage !== currentStage;
       if (newStage) {
         flushPlain();
