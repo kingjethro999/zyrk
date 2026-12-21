@@ -41,11 +41,11 @@ const commands = [
   ],
   [
     "zyrk run / zyrk dev",
-    "Run a declared script in its package directory (--workspace <name-or-path>, --recursive).",
+    "Run a declared script in its package directory (--workspace <name-or-path>, --filter <pattern>, --recursive, --parallel).",
   ],
   [
     "zyrk exec tsc --noEmit",
-    "Run an installed local executable without fetching (--workspace supported).",
+    "Run an installed local executable without fetching (--workspace, --filter, --recursive, --parallel).",
   ],
   ["zyrk dlx <package>", "Fetch and run a temporary tool environment."],
   [
@@ -58,11 +58,15 @@ const commands = [
   ],
   [
     "zyrk list / why <pkg>",
-    "Inspect the installed graph or explain why a package instance was selected (--workspace, --json).",
+    "Inspect the installed graph or explain why a package instance was selected (--workspace, --filter, --recursive, --json).",
+  ],
+  [
+    "zyrk workspaces [list]",
+    "List discovered workspace packages with version, relative path, local dependencies, and script count (--json).",
   ],
   [
     "zyrk doctor",
-    "Run read-only diagnostics for project files, links, policy, and install state (--workspace, --json).",
+    "Run read-only diagnostics for project files, links, policy, and install state (--workspace, --filter, --recursive, --json).",
   ],
   [
     "zyrk approve-builds",
@@ -384,7 +388,7 @@ export default function DocsPage() {
               </p>
               <DocsCodeBlock
                 code={
-                  "zyrk install\nzyrk run --workspace app start\nzyrk run --recursive build\nzyrk import --from npm"
+                  'zyrk install\nzyrk workspaces list\nzyrk run --workspace app start\nzyrk run --filter "@ws/*" --parallel test\nzyrk run --filter "app..." build\nzyrk run --filter "...core" --filter "!legacy" check\nzyrk run --recursive build\nzyrk import --from npm'
                 }
               />
               <ul>
@@ -394,9 +398,20 @@ export default function DocsPage() {
                   member.
                 </li>
                 <li>
-                  Filters are exact workspace names or relative paths, never
-                  arbitrary glob expressions. Recursive runs execute in
-                  dependency order.
+                  Use <code>--filter</code> (or <code>-F</code>) for exact names
+                  and relative paths, globs (<code>@ws/*</code>), dependency
+                  closures (<code>app...</code>), dependent closures (
+                  <code>...core</code>), both (<code>...mid...</code>), and
+                  negation (<code>!legacy</code>). Add <code>--parallel</code>{" "}
+                  with <code>run</code> or <code>exec</code> to run selected
+                  packages concurrently with prefixed output lines.
+                </li>
+                <li>
+                  Recursive and filtered runs execute in dependency order (with
+                  deterministic manifest order fallback if a local cycle
+                  exists). Use <code>zyrk workspaces list</code> (or{" "}
+                  <code>--json</code>) to inspect discovered packages and local
+                  edges.
                 </li>
                 <li>
                   Root <code>overrides</code> support exact specifications,

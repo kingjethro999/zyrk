@@ -360,6 +360,132 @@ export function selectWorkspaceImporters(
   }
   return project.importers.filter((item) => chosen.has(item));
 }
+
+function collectReachable(
+  starts: Iterable<string>,
+  adjacency: ReadonlyMap<string, ReadonlySet<string>>,
+): Set<string> {
+  const visited = new Set<string>();
+  const stack = [...starts];
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const next = adjacency.get(id);
+    if (!next) continue;
+    for (const target of next) {
+      if (!visited.has(target)) stack.push(target);
+    }
+  }
+  return visited;
+}
+
+function matchesWorkspacePattern(
+  importer: WorkspaceImporter,
+  pattern: string,
+): boolean {
+  const normalizedPattern = pattern.replace(/^\.\//, "").replace(/\/$/, "");
+  const isGlob = /[*?\[{]/.test(pattern);
+  const name = importer.manifest.name;
+  if (isGlob) {
+    if (name !== undefined && path.matchesGlob(name, pattern)) return true;
+    return path.matchesGlob(importer.id, normalizedPattern);
+  }
+  return importer.id === normalizedPattern || name === pattern;
+}
+
+/** Filter non-root workspace importers using exact/glob names, `!negation`, and `...` graph closures. */
+export function filterWorkspaceImporters(
+  project: WorkspaceProject,
+  plan: readonly WorkspaceImporterPlan[],
+  filters: readonly string[],
+): WorkspaceImporter[] {
+  const members = project.importers.filter((item) => item.id !== ".");
+  const memberIds = new Set(members.map((item) => item.id));
+  const byId = new Map(members.map((item) => [item.id, item]));
+  const depsById = new Map<string, Set<string>>();
+  const dependentsById = new Map<string, Set<string>>();
+  for (const id of memberIds) {
+    depsById.set(id, new Set());
+    dependentsById.set(id, new Set());
+  }
+  for (const entry of plan) {
+    const fromId = entry.importer.id;
+    if (!memberIds.has(fromId)) continue;
+    for (const edge of entry.dependencies) {
+      if (edge.selection.kind !== "local") continue;
+      const toId = edge.selection.importer;
+      if (!memberIds.has(toId)) continue;
+      depsById.get(fromId)!.add(toId);
+      dependentsById.get(toId)!.add(fromId);
+    }
+  }
+
+  const positive: string[] = [];
+  const negative: string[] = [];
+  for (const raw of filters) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("!")) {
+      negative.push(trimmed.slice(1));
+    } else {
+      positive.push(trimmed);
+    }
+  }
+
+  const expandToken = (token: string): Set<string> => {
+    const includeDependents = token.startsWith("...");
+    const includeDeps = token.endsWith("...");
+    let pattern = token;
+    if (includeDependents) pattern = pattern.slice(3);
+    if (includeDeps && pattern.endsWith("...")) pattern = pattern.slice(0, -3);
+    if (!pattern || pattern === "...") {
+      throw new ZyrkError(
+        "ZYRK_USAGE",
+        `Workspace filter "${token}" must name a package or path pattern.`,
+        {
+          remedy:
+            "Provide a workspace name, relative path, or glob (for example @ws/*, app..., ...core, or !legacy).",
+        },
+      );
+    }
+    const direct = members
+      .filter((item) => matchesWorkspacePattern(item, pattern))
+      .map((item) => item.id);
+    if (direct.length === 0) return new Set();
+    const matched = new Set<string>(direct);
+    if (includeDeps) {
+      for (const id of collectReachable(direct, depsById)) matched.add(id);
+    }
+    if (includeDependents) {
+      for (const id of collectReachable(direct, dependentsById))
+        matched.add(id);
+    }
+    return matched;
+  };
+
+  const selectedIds = new Set<string>();
+  if (positive.length > 0) {
+    for (const token of positive) {
+      for (const id of expandToken(token)) selectedIds.add(id);
+    }
+  } else {
+    for (const id of memberIds) selectedIds.add(id);
+  }
+  for (const token of negative) {
+    for (const id of expandToken(token)) selectedIds.delete(id);
+  }
+
+  if (selectedIds.size === 0) return [];
+  let orderedIds: string[];
+  try {
+    orderedIds = workspaceScriptOrder(plan).filter((id) => selectedIds.has(id));
+  } catch {
+    orderedIds = members
+      .map((item) => item.id)
+      .filter((id) => selectedIds.has(id));
+  }
+  return orderedIds.map((id) => byId.get(id)!);
+}
 /** Reject candidate builds that can traverse old live workspace projections (§12.3.2). */
 export function assertNoLiveSourceBuilds(options: {
   builds: readonly { key: string; name: string }[];

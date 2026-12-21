@@ -19,6 +19,7 @@ import {
   handleSelfUpdate,
   handleStore,
   handleToolCommand,
+  handleWorkspaces,
   packageRoot,
   tryRunDeclaredScript,
   type RunCliOptions,
@@ -290,6 +291,8 @@ export async function runCli(options: RunCliOptions): Promise<number> {
       parsed.command === "doctor")
   )
     return handleProject(parsed.command, parsed, options, emit);
+  if (!parsed.help && !parsed.version && parsed.command === "workspaces")
+    return handleWorkspaces(parsed, options, emit);
   if (
     !parsed.help &&
     !parsed.version &&

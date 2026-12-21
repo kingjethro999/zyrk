@@ -16,6 +16,7 @@ export const NATIVE_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ["create", "Scaffold from a create-* starter package."],
   ["next", "Explicitly configure Next Turbopack: next --turbopack."],
   ["list, why", "Show the installed graph / why a dependency is selected."],
+  ["workspaces", "List discovered workspace packages and local dependencies."],
   ["doctor", "Diagnose filesystem, links, policy, install-state issues."],
   ["approve-builds, rebuild", "Review script permissions / rebuild."],
   ["audit", "Report vulnerabilities under the configured privacy policy."],
@@ -50,6 +51,7 @@ export const IMPLEMENTED_COMMANDS = new Set([
   "exec",
   "list",
   "why",
+  "workspaces",
   "doctor",
   "repair",
   "store",
@@ -165,27 +167,37 @@ Example: zyrk update typescript
 Import supported selections from package-lock.json and install the graph.
 
 Example: zyrk import --from npm`,
-  run: `Usage: zyrk run [--workspace <name-or-path>] <script> [-- <args...>]
+  run: `Usage: zyrk run [--workspace <name-or-path> | --filter <pattern> | --recursive] [--parallel] <script> [-- <args...>]
        zyrk <script> [args...]
 
 Run a declared package script with local executable paths. The script runs in its package directory.
+Filters support exact names/paths, globs (e.g. @ws/*), dependency closures (app...), dependent closures (...core), and negation (!legacy).
 
 Examples:
   zyrk run build
   zyrk dev
-  zyrk run --workspace web dev`,
-  exec: `Usage: zyrk exec [--workspace <name-or-path>] <executable> [args...]
+  zyrk run --workspace web dev
+  zyrk run --filter "@ws/*" --parallel test
+  zyrk run --filter "app..." build`,
+  exec: `Usage: zyrk exec [--workspace <name-or-path> | --filter <pattern> | --recursive] [--parallel] <executable> [args...]
 
 Run an executable already installed in the project. This command never fetches packages.
 
 Example: zyrk exec tsc --noEmit`,
-  list: `Usage: zyrk list [--workspace <name-or-path>] [--json]
+  list: `Usage: zyrk list [--workspace <name-or-path> | --filter <pattern> | --recursive] [--json]
 
 Show the installed project dependency graph. Use --json for machine-readable output.`,
-  why: `Usage: zyrk why [--workspace <name-or-path>] <package> [--json]
+  why: `Usage: zyrk why [--workspace <name-or-path> | --filter <pattern> | --recursive] <package> [--json]
 
 Show the selected installed instances for a package. Use --json for machine-readable output.`,
-  doctor: `Usage: zyrk doctor [--workspace <name-or-path>] [--json]
+  workspaces: `Usage: zyrk workspaces [list] [--json]
+
+List discovered workspace packages with version, relative path, local workspace dependencies, and script count.
+
+Examples:
+  zyrk workspaces list
+  zyrk workspaces --json`,
+  doctor: `Usage: zyrk doctor [--workspace <name-or-path> | --filter <pattern> | --recursive] [--json]
 
 Read-only diagnostics for project files, installed links, policy, and installation state.`,
   fetch: `Usage: zyrk fetch --frozen-lockfile [--offline]

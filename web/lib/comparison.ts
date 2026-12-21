@@ -44,14 +44,14 @@ export const managerComparison: readonly ComparisonRow[] = [
   },
   {
     aspect: "Monorepo workspaces",
-    zyrk: "Standard package.json workspaces, root-only overrides, --recursive topological order (filter/parallel landing next).",
+    zyrk: "Standard package.json workspaces, root-only overrides, workspaces list, --filter (globs, closures, negation), --recursive, and --parallel.",
     pnpm: "Mature workspace protocol, rich --filter graph queries, parallel and recursive execution.",
     yarn: "Workspaces, constraints, foreach, and version/release plugins.",
     bun: "Built-in workspaces with --filter and fast script execution.",
   },
   {
     aspect: "Warm install speed (honest view)",
-    zyrk: "Cut from 141s → 20s on this 356-package web/ app (Node.js 24, verified reuse). Still slower than native-code managers.",
+    zyrk: "Cut from 141s → 16s on this 356-package web/ app (Node.js 24, verified reuse). Still slower than native-code managers.",
     pnpm: "Fast mature Node.js manager; minimal warm re-verification overhead.",
     yarn: "Very fast zero-installs and cached PnP restores.",
     bun: "Fastest cold/warm installs via Zig runtime and aggressive OS syscalls.",

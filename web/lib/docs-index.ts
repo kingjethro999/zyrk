@@ -18,12 +18,12 @@ export const docsIndex: readonly DocsEntry[] = [
   {
     id: "commands",
     title: "Command reference",
-    text: "install i fetch add remove update import run exec dev dlx create next turbopack list why doctor approve-builds rebuild audit patch patch-commit repair store gc pin unpin projects forget deploy docker self-update completion --plan --revoke --latest --workspace --recursive publish pack",
+    text: "install i fetch add remove update import run exec dev dlx create next turbopack list why workspaces doctor approve-builds rebuild audit patch patch-commit repair store gc pin unpin projects forget deploy docker self-update completion --plan --revoke --latest --workspace --filter --parallel --recursive publish pack",
   },
   {
     id: "workspaces-overrides",
     title: "Workspaces and overrides",
-    text: "workspace recursive import from npm overrides nested selectors direct fingerprint root-only live members",
+    text: "workspace workspaces list --filter -F --parallel glob closure negation recursive import from npm overrides nested selectors direct fingerprint root-only live members",
   },
   {
     id: "compatibility",

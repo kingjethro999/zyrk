@@ -33,7 +33,11 @@ import {
 } from "../install/private.ts";
 import { installRegistry } from "../install/registry.ts";
 import { installProject, type InstallOptions } from "../install/run.ts";
-import { findWorkspaceRoot } from "../install/workspaces.ts";
+import {
+  discoverWorkspaces,
+  findWorkspaceRoot,
+  planWorkspaceDependencies,
+} from "../install/workspaces.ts";
 import { sanitizeDiagnostic } from "../log.ts";
 import { Store } from "../store/layout.ts";
 import { isPlainObject } from "../util/common.ts";
@@ -661,6 +665,89 @@ export async function handleProject(
     });
   } catch (error) {
     return emit(fail(toZyrkError(error, `zyrk ${command} failed.`), parsed));
+  }
+}
+
+export async function handleWorkspaces(
+  parsed: ParsedArgs,
+  options: RunCliOptions,
+  emit: EmitFn,
+): Promise<number> {
+  try {
+    const action = parsed.commandArgs[0];
+    if (
+      parsed.commandArgs.length > 1 ||
+      (action !== undefined && action !== "list")
+    ) {
+      throw new ZyrkError(
+        "ZYRK_USAGE",
+        "Unknown workspaces action. Use `zyrk workspaces` or `zyrk workspaces list`.",
+        { remedy: "Run `zyrk workspaces --help` for usage." },
+      );
+    }
+    const cwd = options.cwd ?? process.cwd();
+    const root = await findWorkspaceRoot(cwd);
+    if (!root) {
+      throw new ZyrkError(
+        "ZYRK_MANIFEST_INVALID",
+        "Current directory is not inside a workspace.",
+        {
+          remedy:
+            "Run `zyrk workspaces list` from a workspace root or member declaring `workspaces` in package.json.",
+        },
+      );
+    }
+    const project = await discoverWorkspaces(root);
+    const plan = planWorkspaceDependencies(project);
+    const nameById = new Map(
+      project.importers.map((item) => [item.id, item.manifest.name ?? item.id]),
+    );
+    const workspaces = plan
+      .filter((entry) => entry.importer.id !== ".")
+      .map((entry) => {
+        const localDependencies = [
+          ...new Set(
+            entry.dependencies
+              .filter((edge) => edge.selection.kind === "local")
+              .map((edge) =>
+                edge.selection.kind === "local"
+                  ? (nameById.get(edge.selection.importer) ??
+                    edge.selection.importer)
+                  : "",
+              )
+              .filter(Boolean),
+          ),
+        ].sort();
+        const scripts = Object.keys(
+          entry.importer.manifest.scripts ?? {},
+        ).length;
+        return {
+          name: entry.importer.manifest.name ?? entry.importer.id,
+          version: entry.importer.manifest.version ?? "0.0.0",
+          path: entry.importer.id,
+          localDependencies,
+          scripts,
+        };
+      });
+    if (parsed.json) {
+      return emit({
+        exitCode: 0,
+        stdout: `${JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, status: "ok", root: ".", workspaces })}\n`,
+        stderr: "",
+      });
+    }
+    if (workspaces.length === 0) {
+      return emit(ok("No workspace packages discovered.\n", parsed));
+    }
+    const lines = workspaces.map((ws) => {
+      const deps = ws.localDependencies.length
+        ? `deps: ${ws.localDependencies.join(", ")}`
+        : "deps: none";
+      return `${ws.name}@${ws.version}  (${ws.path})  ${deps}  scripts: ${ws.scripts}`;
+    });
+    return emit(ok(`${lines.join("\n")}\n`, parsed));
+  } catch (error) {
+    return emit(fail(toZyrkError(error, "zyrk workspaces failed."), parsed));
   }
 }
 

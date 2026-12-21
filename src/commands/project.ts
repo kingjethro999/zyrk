@@ -1,10 +1,12 @@
 /** Project inspection and explicit execution dispatcher (SPEC 12.2, 18.3.1, D-1). */
 import { lstat, realpath } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import * as path from "node:path";
 import { findProjectBoundary } from "../config/paths.ts";
 import { packageName } from "../install/lock.ts";
 import {
   discoverWorkspaces,
+  filterWorkspaceImporters,
   findWorkspaceRoot,
   planWorkspaceDependencies,
   selectWorkspaceImporters,
@@ -26,11 +28,36 @@ import {
 
 export type { ProjectCommandOptions };
 
+function createPrefixedStream(
+  target: { write(chunk: string): unknown },
+  prefix: string,
+): { write(chunk: string): void; flush(): void } {
+  let remainder = "";
+  return {
+    write(chunk: string): void {
+      const combined = remainder + chunk;
+      const lines = combined.split("\n");
+      remainder = lines.pop() ?? "";
+      for (const line of lines) {
+        target.write(`${prefix}${line}\n`);
+      }
+    },
+    flush(): void {
+      if (remainder.length > 0) {
+        target.write(`${prefix}${remainder}\n`);
+        remainder = "";
+      }
+    },
+  };
+}
+
 export async function runProjectCommand(
   options: ProjectCommandOptions,
 ): Promise<number> {
   const selectors: string[] = [];
+  const filters: string[] = [];
   let recursive = false,
+    parallel = false,
     consumed = 0;
   while (consumed < options.args.length) {
     const arg = options.args[consumed]!;
@@ -52,27 +79,62 @@ export async function runProjectCommand(
         );
       selectors.push(selector);
       consumed++;
+    } else if (arg === "--filter" || arg === "-F") {
+      const pattern = options.args[consumed + 1];
+      if (!pattern)
+        throw fail(
+          "ZYRK_USAGE",
+          "Provide a workspace filter pattern after --filter.",
+        );
+      filters.push(pattern);
+      consumed += 2;
+    } else if (arg.startsWith("--filter=")) {
+      const pattern = arg.slice(9);
+      if (!pattern)
+        throw fail(
+          "ZYRK_USAGE",
+          "Provide a workspace filter pattern after --filter=.",
+        );
+      filters.push(pattern);
+      consumed++;
     } else if (arg === "--recursive" || arg === "-r") {
       recursive = true;
+      consumed++;
+    } else if (arg === "--parallel") {
+      parallel = true;
       consumed++;
     } else break;
   }
   if (consumed) {
+    if (selectors.length && filters.length)
+      throw fail(
+        "ZYRK_USAGE",
+        "Cannot combine --workspace with --filter; use one selection mode.",
+      );
+    if (parallel && !recursive && !filters.length && !selectors.length)
+      throw fail(
+        "ZYRK_USAGE",
+        "Use --parallel together with --recursive, --filter, or --workspace.",
+      );
     const root = await findWorkspaceRoot(options.cwd);
     if (!root || (recursive && selectors.length))
       throw fail(
         "ZYRK_USAGE",
-        "Use exact --workspace selections or --recursive inside a workspace.",
+        "Use --workspace, --filter, or --recursive inside a workspace.",
       );
     const workspace = await discoverWorkspaces(root);
-    let selected = recursive
-      ? workspace.importers.filter((item) => item.id !== ".")
-      : selectWorkspaceImporters(workspace, selectors);
-    if (recursive) {
+    let selected;
+    if (filters.length) {
+      const plan = planWorkspaceDependencies(workspace);
+      selected = filterWorkspaceImporters(workspace, plan, filters);
+    } else if (recursive) {
+      const nonRoot = workspace.importers.filter((item) => item.id !== ".");
       const order = workspaceScriptOrder(planWorkspaceDependencies(workspace));
       selected = order.flatMap((id) =>
-        selected.filter((item) => item.id === id),
+        nonRoot.filter((item) => item.id === id),
       );
+    } else {
+      selected = selectWorkspaceImporters(workspace, selectors);
     }
     if (!selected.length)
       throw fail("ZYRK_USAGE", "No workspace importers were selected.");
@@ -92,6 +154,45 @@ export async function runProjectCommand(
           name: "workspace operation",
         });
     try {
+      if (parallel && executingOuter) {
+        const concurrency = Math.min(
+          selected.length,
+          Math.min(8, Math.max(2, availableParallelism())),
+        );
+        let next = 0;
+        let firstNonZero = 0;
+        let firstError: unknown;
+        const worker = async (): Promise<void> => {
+          for (;;) {
+            const index = next;
+            if (index >= selected.length) return;
+            next += 1;
+            const member = selected[index]!;
+            const prefix = `[${member.manifest.name ?? member.id}] `;
+            const outStream = createPrefixedStream(options.stdout, prefix);
+            const errStream = createPrefixedStream(options.stderr, prefix);
+            try {
+              const code = await runProjectCommand({
+                ...options,
+                cwd: member.directory,
+                initialCwd: options.initialCwd ?? options.cwd,
+                args: options.args.slice(consumed),
+                stdout: outStream,
+                stderr: errStream,
+              });
+              if (code !== 0 && firstNonZero === 0) firstNonZero = code;
+            } catch (error) {
+              if (firstError === undefined) firstError = error;
+            } finally {
+              outStream.flush();
+              errStream.flush();
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        if (firstError !== undefined) throw firstError;
+        return firstNonZero;
+      }
       const results: unknown[] = [];
       for (const member of selected) {
         let captured = "";
