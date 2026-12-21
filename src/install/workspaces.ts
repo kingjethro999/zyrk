@@ -29,11 +29,37 @@ export type WorkspaceImporter = {
   /** Local mutable sources never receive a registry/CAS source identity. */
   source: { kind: "live-directory"; projectContext: string; importer: string };
 };
+export type WorkspaceCatalogs = {
+  default: Record<string, string>;
+  named: Record<string, Record<string, string>>;
+};
 export type WorkspaceProject = {
   root: string;
   importers: WorkspaceImporter[];
   manifestFingerprint: string;
+  catalogs?: WorkspaceCatalogs;
 };
+/** Compute the authoritative workspace manifest fingerprint (preserving legacy array shape without catalogs). */
+export function computeWorkspaceManifestFingerprint(
+  importers: readonly WorkspaceImporter[],
+  catalogs?: WorkspaceCatalogs,
+): string {
+  const rows = importers.map((member) => [
+    member.id,
+    member.manifest.name ?? null,
+    member.manifest.version ?? null,
+    manifestFingerprint({
+      ...member.manifest,
+      overrides: member.id === "." ? member.manifest.overrides : undefined,
+    }),
+  ]);
+  return sha512Hex(
+    canonicalJson(
+      catalogs === undefined ? rows : { importers: rows, catalogs },
+    ),
+  );
+}
+
 function invalid(why: string): never {
   throw new ZyrkError(
     "ZYRK_MANIFEST_INVALID",
@@ -111,10 +137,95 @@ async function readManifest(
     invalid(`importer ${id} has invalid peer metadata`);
   return raw as WorkspaceManifest;
 }
+function readCatalogMap(value: unknown, label: string): Record<string, string> {
+  if (!object(value)) invalid(`${label} must be an object`);
+  const out: Record<string, string> = {};
+  const keys = Object.keys(value).sort();
+  for (const name of keys) {
+    if (!packageName(name))
+      invalid(`${label} contains invalid package name ${name}`);
+    const spec = value[name];
+    if (typeof spec !== "string" || !spec.trim())
+      invalid(`${label} entry ${name} must be a non-empty version spec`);
+    if (spec.startsWith("catalog:"))
+      invalid(`${label} entry ${name} cannot reference another catalog`);
+    out[name] = spec;
+  }
+  return out;
+}
+
+function extractWorkspaceCatalogs(
+  rootManifest: WorkspaceManifest,
+): WorkspaceCatalogs | undefined {
+  const ws = object(rootManifest.workspaces)
+    ? rootManifest.workspaces
+    : undefined;
+  const hasTopDefault = rootManifest.catalog !== undefined;
+  const hasWsDefault = ws?.catalog !== undefined;
+  const hasTopNamed = rootManifest.catalogs !== undefined;
+  const hasWsNamed = ws?.catalogs !== undefined;
+  if (hasTopDefault && hasWsDefault)
+    invalid("define catalog either at top level or under workspaces, not both");
+  if (hasTopNamed && hasWsNamed)
+    invalid(
+      "define catalogs either at top level or under workspaces, not both",
+    );
+  if (!hasTopDefault && !hasWsDefault && !hasTopNamed && !hasWsNamed)
+    return undefined;
+
+  const rawDefault = hasTopDefault ? rootManifest.catalog : ws?.catalog;
+  const rawNamed = hasTopNamed ? rootManifest.catalogs : ws?.catalogs;
+  const defaultCatalog =
+    rawDefault === undefined ? {} : readCatalogMap(rawDefault, "catalog");
+  const named: Record<string, Record<string, string>> = {};
+  if (rawNamed !== undefined) {
+    if (!object(rawNamed)) invalid("catalogs must be an object");
+    for (const catalogName of Object.keys(rawNamed).sort()) {
+      if (!catalogName || catalogName.includes(":") || /\s/.test(catalogName))
+        invalid(`invalid catalog name ${catalogName}`);
+      named[catalogName] = readCatalogMap(
+        rawNamed[catalogName],
+        `catalogs.${catalogName}`,
+      );
+    }
+  }
+  return { default: defaultCatalog, named };
+}
+
+/** Resolve a `catalog:` specifier against the workspace root catalogs. */
+export function resolveCatalogSpec(
+  project: WorkspaceProject,
+  name: string,
+  spec: string,
+  importerId: string,
+): string {
+  const catalogName = spec.slice("catalog:".length);
+  const catalogs = project.catalogs;
+  if (!catalogs) {
+    invalid(
+      `importer ${importerId} uses ${spec} for ${name}, but root package.json declares no catalog`,
+    );
+  }
+  const isDefault = catalogName === "" || catalogName === "default";
+  const table = isDefault ? catalogs.default : catalogs.named[catalogName];
+  const label = isDefault ? "default catalog" : `catalog "${catalogName}"`;
+  const resolved = table?.[name];
+  if (resolved === undefined) {
+    invalid(
+      `importer ${importerId} references ${name} in ${label}, which is not defined`,
+    );
+  }
+  return resolved;
+}
+
 function patternsOf(value: unknown): { include: string[]; exclude: string[] } {
   let list = value;
   if (object(value)) {
-    if (Object.keys(value).some((key) => key !== "packages"))
+    if (
+      Object.keys(value).some(
+        (key) => key !== "packages" && key !== "catalog" && key !== "catalogs",
+      )
+    )
       invalid("unsupported workspace settings");
     list = value.packages;
   }
@@ -222,22 +333,14 @@ export async function discoverWorkspaces(
         invalid("duplicate workspace package name");
       names.add(member.manifest.name);
     }
+  const catalogs = extractWorkspaceCatalogs(rootManifest);
   return {
     root,
     importers,
-    manifestFingerprint: sha512Hex(
-      canonicalJson(
-        importers.map((member) => [
-          member.id,
-          member.manifest.name ?? null,
-          member.manifest.version ?? null,
-          manifestFingerprint({
-            ...member.manifest,
-            overrides:
-              member.id === "." ? member.manifest.overrides : undefined,
-          }),
-        ]),
-      ),
+    ...(catalogs !== undefined ? { catalogs } : {}),
+    manifestFingerprint: computeWorkspaceManifestFingerprint(
+      importers,
+      catalogs,
     ),
   };
 }
@@ -280,6 +383,7 @@ export function planWorkspaceDependencies(
         )
           continue;
         let selection: WorkspaceDependency["selection"];
+        let effectiveSpec = spec;
         if (spec.startsWith("workspace:")) {
           const local = byName.get(name);
           const range = spec.slice("workspace:".length);
@@ -316,7 +420,10 @@ export function planWorkspaceDependencies(
             );
           selection = { kind: "local", importer: local.id };
         } else {
-          const requirement = parseRequirement(name, spec);
+          effectiveSpec = spec.startsWith("catalog:")
+            ? resolveCatalogSpec(project, name, spec, importer.id)
+            : spec;
+          const requirement = parseRequirement(name, effectiveSpec);
           const local = byName.get(name);
           selection =
             local &&
@@ -328,7 +435,7 @@ export function planWorkspaceDependencies(
         }
         dependencies.push({
           name,
-          spec,
+          spec: effectiveSpec,
           kind,
           ...(kind === "peer" &&
           importer.manifest.peerDependenciesMeta?.[name]?.optional

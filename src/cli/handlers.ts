@@ -729,10 +729,27 @@ export async function handleWorkspaces(
           scripts,
         };
       });
+    const catalogSummary = project.catalogs
+      ? {
+          default: Object.keys(project.catalogs.default).length,
+          named: Object.fromEntries(
+            Object.entries(project.catalogs.named).map(([k, v]) => [
+              k,
+              Object.keys(v).length,
+            ]),
+          ),
+        }
+      : undefined;
     if (parsed.json) {
       return emit({
         exitCode: 0,
-        stdout: `${JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, status: "ok", root: ".", workspaces })}\n`,
+        stdout: `${JSON.stringify({
+          schemaVersion: CLI_JSON_SCHEMA_VERSION,
+          status: "ok",
+          root: ".",
+          workspaces,
+          ...(catalogSummary !== undefined ? { catalogs: catalogSummary } : {}),
+        })}\n`,
         stderr: "",
       });
     }
@@ -745,6 +762,18 @@ export async function handleWorkspaces(
         : "deps: none";
       return `${ws.name}@${ws.version}  (${ws.path})  ${deps}  scripts: ${ws.scripts}`;
     });
+    if (catalogSummary !== undefined) {
+      const namedParts = Object.entries(catalogSummary.named).map(
+        ([k, count]) => `${k}: ${count}`,
+      );
+      const parts = [
+        ...(catalogSummary.default > 0
+          ? [`default: ${catalogSummary.default}`]
+          : []),
+        ...namedParts,
+      ];
+      if (parts.length > 0) lines.push(`catalogs: ${parts.join(", ")}`);
+    }
     return emit(ok(`${lines.join("\n")}\n`, parsed));
   } catch (error) {
     return emit(fail(toZyrkError(error, "zyrk workspaces failed."), parsed));

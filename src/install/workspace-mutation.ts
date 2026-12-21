@@ -3,11 +3,11 @@ import npa from "npm-package-arg";
 import { realpath } from "node:fs/promises";
 import * as path from "node:path";
 import type { InstallOptions } from "./run.ts";
-import type { WorkspaceProject } from "./workspaces.ts";
+import {
+  computeWorkspaceManifestFingerprint,
+  type WorkspaceProject,
+} from "./workspaces.ts";
 import type { WorkspaceGraph } from "./workspace-graph.ts";
-import { manifestFingerprint } from "../lockfile/fingerprints.ts";
-import { canonicalJson } from "../util/json.ts";
-import { sha512Hex } from "../util/hash.ts";
 import { packageName } from "./lock.ts";
 import { parseRequirement } from "../resolve/spec.ts";
 import { ZyrkError } from "../errors.ts";
@@ -22,18 +22,9 @@ const usage = (why: string): never => {
   );
 };
 export function refreshWorkspaceFingerprint(project: WorkspaceProject): void {
-  project.manifestFingerprint = sha512Hex(
-    canonicalJson(
-      project.importers.map((member) => [
-        member.id,
-        member.manifest.name ?? null,
-        member.manifest.version ?? null,
-        manifestFingerprint({
-          ...member.manifest,
-          overrides: member.id === "." ? member.manifest.overrides : undefined,
-        }),
-      ]),
-    ),
+  project.manifestFingerprint = computeWorkspaceManifestFingerprint(
+    project.importers,
+    project.catalogs,
   );
 }
 export async function prepareWorkspaceMutation(
