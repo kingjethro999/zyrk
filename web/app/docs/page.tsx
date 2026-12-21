@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { DocsNavigator, SectionNavigation } from "./docs-navigator";
 import { DocsCodeBlock } from "./code-block";
+import { BrandMark, SiteHeader } from "../site-header";
 
 const repository = "https://github.com/kingjethro999/zyrk";
 
@@ -174,9 +175,7 @@ const compatibility: ReadonlyArray<{
 function Brand() {
   return (
     <Link className="docs-brand" href="/" aria-label="Zyrk home">
-      <span className="docs-brand-mark" aria-hidden="true">
-        z
-      </span>
+      <BrandMark />
       <span>zyrk</span>
     </Link>
   );
@@ -196,19 +195,7 @@ export default function DocsPage() {
       <a className="docs-skip-link" href="#docs-content">
         Skip to documentation
       </a>
-      <header className="docs-header">
-        <Brand />
-        <nav aria-label="Documentation header">
-          <Link href="/">Overview</Link>
-          <a
-            href={`${repository}#readme`}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            GitHub README ↗
-          </a>
-        </nav>
-      </header>
+      <SiteHeader active="docs" />
 
       <div className="docs-shell">
         <div className="docs-breadcrumb">
