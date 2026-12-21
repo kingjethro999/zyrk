@@ -37,9 +37,9 @@ import {
   lstatSync,
   openSync,
   readdirSync,
+  readlinkSync,
   readSync,
 } from "node:fs";
-import { lstat, readdir, readlink } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import * as path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -85,7 +85,30 @@ type FileVerifyFailure = {
   message?: string;
 };
 
-type FileVerifyResponse = { ok: true; chunkId: number } | FileVerifyFailure;
+type CompactVerifyFailure = {
+  ok: false;
+  chunkId: number;
+  offset: number;
+  reason:
+    | "missing"
+    | "symlink"
+    | "not-regular"
+    | "size-changed"
+    | "mode-changed"
+    | "content-changed"
+    | "io-error";
+  foundSize?: number;
+  message?: string;
+};
+
+type FileVerifyResponse = { ok: true; chunkId: number } | CompactVerifyFailure;
+
+type CompactVerifyTuple = [
+  full: string,
+  size: number,
+  expectedMode: number,
+  innerDigest: string,
+];
 
 const OPEN_VERIFY_FLAGS =
   constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
@@ -224,29 +247,31 @@ const FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK 
 const IS_WIN = process.platform === "win32";
 const buf = Buffer.allocUnsafe(65536);
 
-function verifyOne(task) {
+function verifyOne(tuple) {
+  const full = tuple[0];
+  const size = tuple[1];
+  const expectedMode = tuple[2];
+  const innerDigest = tuple[3];
   let fd;
   try {
-    fd = openSync(task.full, FLAGS);
+    fd = openSync(full, FLAGS);
   } catch (error) {
     const code = error && error.code;
-    if (code === "ELOOP") return { ok: false, reason: "symlink", task };
-    if (code === "ENOENT") return { ok: false, reason: "missing", task };
+    if (code === "ELOOP") return { reason: "symlink" };
+    if (code === "ENOENT") return { reason: "missing" };
     return {
-      ok: false,
       reason: "io-error",
-      task,
       message: error instanceof Error ? error.message : String(error),
     };
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) return { ok: false, reason: "not-regular", task };
-    if (st.size !== task.size) {
-      return { ok: false, reason: "size-changed", task, foundSize: st.size };
+    if (!st.isFile()) return { reason: "not-regular" };
+    if (st.size !== size) {
+      return { reason: "size-changed", foundSize: st.size };
     }
-    if (!IS_WIN && (st.mode & 0o7777) !== task.expectedMode) {
-      return { ok: false, reason: "mode-changed", task };
+    if (!IS_WIN && (st.mode & 0o7777) !== expectedMode) {
+      return { reason: "mode-changed" };
     }
     const hash = createHash("sha512");
     if (st.size > 0) {
@@ -258,8 +283,8 @@ function verifyOne(task) {
         pos += bytesRead;
       }
     }
-    if (hash.digest("hex") !== task.innerDigest) {
-      return { ok: false, reason: "content-changed", task };
+    if (hash.digest("hex") !== innerDigest) {
+      return { reason: "content-changed" };
     }
     return null;
   } finally {
@@ -268,11 +293,11 @@ function verifyOne(task) {
 }
 
 parentPort.on("message", (msg) => {
-  const { chunkId, tasks } = msg;
-  for (let i = 0; i < tasks.length; i += 1) {
-    const failure = verifyOne(tasks[i]);
+  const { chunkId, tuples } = msg;
+  for (let i = 0; i < tuples.length; i += 1) {
+    const failure = verifyOne(tuples[i]);
     if (failure !== null) {
-      parentPort.postMessage(failure);
+      parentPort.postMessage({ ok: false, chunkId, offset: i, ...failure });
       return;
     }
   }
@@ -280,88 +305,208 @@ parentPort.on("message", (msg) => {
 });
 `;
 
+const VERIFY_CHUNK_SIZE = 128;
+const VERIFY_WORKER_THRESHOLD = 256;
+
+/**
+ * Streaming worker-thread pool for manifest file verification.
+ * Walks can enqueue tasks per context immediately so worker threads hash
+ * compact tuples in parallel while remaining contexts are still being walked.
+ */
+export class FileVerifyPool {
+  private readonly pending: FileVerifyTask[] = [];
+  private readonly chunks: FileVerifyTask[][] = [];
+  private readonly workers: Worker[] = [];
+  private readonly idleWorkers: Worker[] = [];
+  private readonly maxWorkers: number;
+  private nextChunk = 0;
+  private completedChunks = 0;
+  private totalTasks = 0;
+  private started = false;
+  private failed = false;
+  private failure: unknown;
+  private waiter:
+    { resolve: () => void; reject: (error: unknown) => void } | undefined;
+  private finished = false;
+
+  constructor(maxWorkers = Math.min(8, Math.max(2, availableParallelism()))) {
+    this.maxWorkers = maxWorkers;
+  }
+
+  enqueue(tasks: readonly FileVerifyTask[]): void {
+    if (this.failed || this.finished || tasks.length === 0) return;
+    for (let i = 0; i < tasks.length; i += 1) {
+      this.pending.push(tasks[i]!);
+    }
+    this.totalTasks += tasks.length;
+    if (this.pending.length >= VERIFY_CHUNK_SIZE) {
+      this.flushChunks(false);
+    }
+    if (this.started) {
+      this.ensureWorkers();
+      this.drain();
+    } else if (this.chunks.length > 0 && this.totalTasks >= VERIFY_CHUNK_SIZE) {
+      this.started = true;
+      this.ensureWorkers();
+      this.drain();
+    }
+  }
+
+  private flushChunks(flushRemainder: boolean): void {
+    while (this.pending.length >= VERIFY_CHUNK_SIZE) {
+      this.chunks.push(this.pending.splice(0, VERIFY_CHUNK_SIZE));
+    }
+    if (flushRemainder && this.pending.length > 0) {
+      this.chunks.push(this.pending.splice(0, this.pending.length));
+    }
+  }
+
+  private ensureWorkers(): void {
+    const needed = Math.min(this.maxWorkers, this.chunks.length);
+    while (this.workers.length < needed) {
+      const worker = new Worker(VERIFY_WORKER_SCRIPT, { eval: true });
+      this.workers.push(worker);
+      worker.on("message", (msg: FileVerifyResponse) => {
+        if (this.failed) return;
+        if (!msg.ok) {
+          const chunk = this.chunks[msg.chunkId];
+          const task = chunk?.[msg.offset];
+          try {
+            if (task === undefined) {
+              throw new Error(msg.message ?? "verification worker failed");
+            }
+            const failureObj: FileVerifyFailure = {
+              ok: false,
+              reason: msg.reason,
+              task,
+              ...(msg.foundSize !== undefined
+                ? { foundSize: msg.foundSize }
+                : {}),
+              ...(msg.message !== undefined ? { message: msg.message } : {}),
+            };
+            throwForFailure(failureObj);
+          } catch (error) {
+            this.fail(error);
+          }
+          return;
+        }
+        this.completedChunks += 1;
+        this.idleWorkers.push(worker);
+        this.drain();
+        this.checkDone();
+      });
+      worker.on("error", (error) => this.fail(error));
+      worker.on("exit", (code) => {
+        if (!this.failed && !this.finished && code !== 0) {
+          this.fail(new Error(`verification worker exited with code ${code}`));
+        }
+      });
+      this.idleWorkers.push(worker);
+    }
+  }
+
+  private drain(): void {
+    if (this.failed) return;
+    while (this.idleWorkers.length > 0 && this.nextChunk < this.chunks.length) {
+      const worker = this.idleWorkers.pop()!;
+      const chunkId = this.nextChunk;
+      this.nextChunk += 1;
+      const chunk = this.chunks[chunkId]!;
+      const tuples: CompactVerifyTuple[] = new Array(chunk.length);
+      for (let i = 0; i < chunk.length; i += 1) {
+        const t = chunk[i]!;
+        tuples[i] = [t.full, t.size, t.expectedMode, t.innerDigest];
+      }
+      worker.postMessage({ chunkId, tuples });
+    }
+  }
+
+  private fail(error: unknown): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.failure = error;
+    const w = this.waiter;
+    this.waiter = undefined;
+    w?.reject(error);
+  }
+
+  private checkDone(): void {
+    if (
+      this.finished &&
+      !this.failed &&
+      this.waiter !== undefined &&
+      this.completedChunks === this.chunks.length
+    ) {
+      const w = this.waiter;
+      this.waiter = undefined;
+      w.resolve();
+    }
+  }
+
+  async finish(): Promise<void> {
+    if (this.failed) {
+      await this.abort();
+      throw this.failure;
+    }
+    if (this.finished) return;
+    this.finished = true;
+
+    if (!this.started && this.totalTasks < VERIFY_WORKER_THRESHOLD) {
+      const readBuffer = Buffer.allocUnsafe(65536);
+      try {
+        for (const chunk of this.chunks) {
+          for (let i = 0; i < chunk.length; i += 1) {
+            verifyFileTaskSync(chunk[i]!, readBuffer);
+          }
+        }
+        for (let i = 0; i < this.pending.length; i += 1) {
+          verifyFileTaskSync(this.pending[i]!, readBuffer);
+          if ((i & 127) === 127) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+        }
+      } finally {
+        this.pending.length = 0;
+        this.chunks.length = 0;
+      }
+      return;
+    }
+
+    this.flushChunks(true);
+    if (this.completedChunks === this.chunks.length) {
+      await this.abort();
+      return;
+    }
+    this.started = true;
+    this.ensureWorkers();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        this.waiter = { resolve, reject };
+        this.drain();
+        this.checkDone();
+      });
+    } finally {
+      await this.abort();
+    }
+  }
+
+  async abort(): Promise<void> {
+    this.finished = true;
+    if (this.workers.length === 0) return;
+    const toClose = this.workers.splice(0, this.workers.length);
+    this.idleWorkers.length = 0;
+    await Promise.all(toClose.map((worker) => worker.terminate()));
+  }
+}
+
 /** Verify collected manifest files in parallel across worker threads. */
 export async function verifyFileTasksBatch(
   tasks: readonly FileVerifyTask[],
 ): Promise<void> {
   if (tasks.length === 0) return;
-  if (tasks.length < 256) {
-    const readBuffer = Buffer.allocUnsafe(65536);
-    for (let i = 0; i < tasks.length; i += 1) {
-      verifyFileTaskSync(tasks[i]!, readBuffer);
-      if ((i & 127) === 127) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-    }
-    return;
-  }
-
-  const chunkSize = 128;
-  const chunks: FileVerifyTask[][] = [];
-  for (let i = 0; i < tasks.length; i += chunkSize) {
-    chunks.push(tasks.slice(i, i + chunkSize));
-  }
-  const workerCount = Math.min(
-    8,
-    Math.max(2, availableParallelism()),
-    chunks.length,
-  );
-  const workers: Worker[] = [];
-  let nextChunk = 0;
-  let completed = 0;
-  let settled = false;
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const fail = (error: unknown): void => {
-        if (settled) return;
-        settled = true;
-        reject(error);
-      };
-      const succeed = (): void => {
-        if (settled) return;
-        settled = true;
-        resolve();
-      };
-      const dispatch = (worker: Worker): void => {
-        if (settled || nextChunk >= chunks.length) return;
-        const chunkId = nextChunk;
-        nextChunk += 1;
-        worker.postMessage({ chunkId, tasks: chunks[chunkId]! });
-      };
-
-      for (let i = 0; i < workerCount; i += 1) {
-        const worker = new Worker(VERIFY_WORKER_SCRIPT, { eval: true });
-        workers.push(worker);
-        worker.on("message", (msg: FileVerifyResponse) => {
-          if (settled) return;
-          if (!msg.ok) {
-            try {
-              throwForFailure(msg);
-            } catch (error) {
-              fail(error);
-            }
-            return;
-          }
-          completed += 1;
-          if (completed === chunks.length) {
-            succeed();
-            return;
-          }
-          dispatch(worker);
-        });
-        worker.on("error", (error) => fail(error));
-        worker.on("exit", (code) => {
-          if (!settled && code !== 0) {
-            fail(new Error(`verification worker exited with code ${code}`));
-          }
-        });
-        dispatch(worker);
-      }
-    });
-  } finally {
-    await Promise.all(workers.map((worker) => worker.terminate()));
-  }
+  const pool = new FileVerifyPool();
+  pool.enqueue(tasks);
+  await pool.finish();
 }
 
 export type VerifyRealizationOptions = {
@@ -516,7 +661,7 @@ class RealizationChecker {
   private async checkRealDir(dir: string, what: string): Promise<void> {
     let stat;
     try {
-      stat = await lstat(dir);
+      stat = lstatSync(dir);
     } catch (error) {
       if (isErrno(error, "ENOENT"))
         throw this.corrupt(`${what} is missing`, { dir });
@@ -532,7 +677,7 @@ class RealizationChecker {
 
   private async readDir(dir: string, what: string): Promise<string[]> {
     try {
-      return [...(await readdir(dir))].sort();
+      return [...readdirSync(dir)].sort();
     } catch (error) {
       if (isErrno(error, "ENOENT"))
         throw this.corrupt(`${what} is missing`, { dir });
@@ -620,7 +765,7 @@ class RealizationChecker {
       }
       let stat;
       try {
-        stat = await lstat(full);
+        stat = lstatSync(full);
       } catch (error) {
         if (isErrno(error, "ENOENT"))
           throw this.corrupt("manifest file is missing", { path: entry.path });
@@ -645,7 +790,7 @@ class RealizationChecker {
               path: entry.path,
             });
           }
-          const target = await readlink(full);
+          const target = readlinkSync(full);
           if (target !== entry.target) {
             throw this.corrupt("manifest symlink target changed", {
               path: entry.path,
@@ -661,7 +806,7 @@ class RealizationChecker {
     for (const [linkPath, expected] of this.expectedLinks) {
       let stat;
       try {
-        stat = await lstat(linkPath);
+        stat = lstatSync(linkPath);
       } catch (error) {
         if (isErrno(error, "ENOENT")) {
           throw this.corrupt("dependency link is missing", { link: linkPath });
@@ -671,7 +816,7 @@ class RealizationChecker {
       if (!stat.isSymbolicLink()) {
         throw this.corrupt("dependency slot is not a link", { link: linkPath });
       }
-      const target = await readlink(linkPath);
+      const target = readlinkSync(linkPath);
       if (target !== expected) {
         throw this.corrupt("dependency link target changed", {
           link: linkPath,
@@ -730,7 +875,7 @@ class RealizationChecker {
     const dir = path.join(this.modulesDir, scope);
     let stat;
     try {
-      stat = await lstat(dir);
+      stat = lstatSync(dir);
     } catch (error) {
       if (isErrno(error, "ENOENT"))
         throw this.corrupt("scoped directory is missing", { scope });

@@ -23,7 +23,7 @@ import {
 } from "./paths.ts";
 import { Transaction } from "./txn.ts";
 import {
-  verifyFileTasksBatch,
+  FileVerifyPool,
   verifyRealization,
   type FileVerifyTask,
 } from "./verify.ts";
@@ -143,7 +143,7 @@ export async function realizeGraph(options: {
   }
 
   const outcomeByContext = new Map<string, "created" | "reused">();
-  const pendingFileTasks: FileVerifyTask[] = [];
+  const verifyPool = new FileVerifyPool();
   let completedCount = 0;
   let reusedCount = 0;
   let createdCount = 0;
@@ -180,6 +180,7 @@ export async function realizeGraph(options: {
             // S01: existence alone never authorizes reuse. The exact tree is
             // verified before it backs anything.
             if (verify) {
+              const contextTasks: FileVerifyTask[] = [];
               await verifyRealization({
                 store,
                 graph,
@@ -190,11 +191,12 @@ export async function realizeGraph(options: {
                 contextByKey,
                 directoriesValidated: true,
                 readBuffer,
-                collectFileTasks: pendingFileTasks,
+                collectFileTasks: contextTasks,
                 ...(options.manifestCache !== undefined
                   ? { manifestCache: options.manifestCache }
                   : {}),
               });
+              verifyPool.enqueue(contextTasks);
             }
             outcomeByContext.set(task.contextId, "reused");
             completedCount += 1;
@@ -228,6 +230,7 @@ export async function realizeGraph(options: {
           if (!published) {
             // A concurrent publisher won the race; their tree is verified
             // before it is trusted, exactly like any other reuse.
+            const contextTasks: FileVerifyTask[] = [];
             await verifyRealization({
               store,
               graph,
@@ -238,11 +241,12 @@ export async function realizeGraph(options: {
               contextByKey,
               directoriesValidated: true,
               readBuffer,
-              collectFileTasks: pendingFileTasks,
+              collectFileTasks: contextTasks,
               ...(options.manifestCache !== undefined
                 ? { manifestCache: options.manifestCache }
                 : {}),
             });
+            verifyPool.enqueue(contextTasks);
             outcomeByContext.set(task.contextId, "reused");
             completedCount += 1;
             reusedCount += 1;
@@ -265,9 +269,7 @@ export async function realizeGraph(options: {
 
     await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
     if (failed) throw firstError;
-    if (pendingFileTasks.length > 0) {
-      await verifyFileTasksBatch(pendingFileTasks);
-    }
+    await verifyPool.finish();
 
     for (const node of graph.nodes) {
       const contextId = contextByKey.get(node.key)!;
@@ -282,6 +284,7 @@ export async function realizeGraph(options: {
     committed = true;
     return result;
   } finally {
+    await verifyPool.abort();
     // Staging is discardable in both paths: on success every needed tree was
     // renamed out; on failure the transaction root owns the leftovers.
     await txn.finish().catch(() => {});
