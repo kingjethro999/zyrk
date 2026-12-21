@@ -9,9 +9,9 @@
 
 ## Phase 2: User Story 1 — Release Publishing & Monotonic Upgrades (P1)
 
-- [ ] T003 Update `.github/workflows/release.yml` to pass `--repo "$GITHUB_REPOSITORY"` and compute monotonic semver `--latest=true|false`
-- [ ] T004 Inspect `test/self-update.test.ts` and ensure downgrade refusal without `--force` (`ZYRK_USAGE`) is covered
-- [ ] T005 Verify `test/self-update.test.ts` passes and commit US1 changes atomically
+- [x] T003 Update `.github/workflows/release.yml` to pass `--repo "$GITHUB_REPOSITORY"` and compute monotonic semver `--latest=true|false`
+- [x] T004 Inspect `test/self-update.test.ts` and ensure downgrade refusal without `--force` (`ZYRK_USAGE`) is covered
+- [x] T005 Verify `test/self-update.test.ts` passes and commit US1 changes atomically
 
 ## Phase 3: User Story 3 — Bundled-Payload Policy & Nested Fixtures (P2)
 

@@ -53,10 +53,31 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
-      - run: >
-          gh release create "$GITHUB_REF_NAME"
-          "zyrk-${GITHUB_REF_NAME#v}.tgz"
-          "zyrk-${GITHUB_REF_NAME#v}.tgz.sha256"
-          --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+      - run: |
+          releases_json="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft,isPrerelease)"
+          is_latest="$(RELEASES_JSON="$releases_json" TARGET_TAG="$GITHUB_REF_NAME" node -e '
+            const parse = (t) => {
+              const m = /^v(\d+)\.(\d+)\.(\d+)$/.exec(t);
+              return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+            };
+            const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+            const target = parse(process.env.TARGET_TAG);
+            const releases = JSON.parse(process.env.RELEASES_JSON);
+            if (!target) { process.stdout.write("false"); process.exit(0); }
+            const higher = releases.some((r) => {
+              if (r.isDraft || r.isPrerelease) return false;
+              const v = parse(r.tagName);
+              return v !== null && cmp(v, target) > 0;
+            });
+            process.stdout.write(higher ? "false" : "true");
+          ')"
+          gh release create "$GITHUB_REF_NAME" \
+            "zyrk-${GITHUB_REF_NAME#v}.tgz" \
+            "zyrk-${GITHUB_REF_NAME#v}.tgz.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --latest="$is_latest" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

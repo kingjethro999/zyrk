@@ -122,6 +122,17 @@ describe("runSelfUpdateCommand", () => {
     expect(forced.latestVersion).toBe("1.2.0");
   });
 
+  it("refuses to silently downgrade when the resolved latest tag is older", async () => {
+    const deps = fakeDeps({
+      currentVersion: "2.0.0",
+      resolveLatestTag: async () => "v1.2.0",
+    });
+    await expect(
+      runSelfUpdateCommand({ args: [], deps }),
+    ).rejects.toMatchObject({ code: "ZYRK_USAGE" });
+    expect(deps.installed).toEqual([]);
+  });
+
   it("--force reinstalls the same version", async () => {
     const deps = fakeDeps({ resolveLatestTag: async () => "v1.0.0" });
     const result = await runSelfUpdateCommand({ args: ["--force"], deps });
