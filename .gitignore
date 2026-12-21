@@ -8,6 +8,7 @@ dist/
 .zyrk-local/
 .codex-worktrees/
 .codex-test-artifacts/
+.superpowers/
 coverage/
 tmp/
 # Previous names may leave private project state behind.
@@ -15,4 +16,5 @@ tmp/
 
 # Keep previous local project state private.
 .nexu-local/
-.env
+.env*
+.DS_Store

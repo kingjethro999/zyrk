@@ -83,16 +83,17 @@ From a checkout:
 ```bash
 git clone https://github.com/kingjethro999/zyrk.git zyrk
 cd zyrk
-npm install --global zyrk
+curl -fsSL https://raw.githubusercontent.com/kingjethro999/zyrk/main/install.sh | sh
 zyrk install --frozen-lockfile
 zyrk --help
 zyrk --version
 ```
 
-The global npm install bootstraps the `zyrk` executable. Project dependencies
-are installed by zyrk itself. On a fresh checkout, bootstrap from the published
-package first because the source checkout's own development dependencies are
-needed to run its local CLI.
+The installer bootstraps the `zyrk` executable from the latest GitHub release
+(on Windows PowerShell, use `install.ps1`; npm carries legacy `0.8.9` only).
+Project dependencies are installed by zyrk itself. On a fresh checkout,
+bootstrap the CLI first because the source checkout's own development
+dependencies are needed to run its local CLI.
 
 **Platform boundary:** Linux is the initial native shared-store target. macOS
 remains evidence-gated, and Windows native project installation is unavailable
@@ -310,6 +311,8 @@ not a sandbox.
 | `repair`                                                                                                                            | Re-fetch corrupt locked sources and publish a new realization closure without editing existing shared inodes.             |
 | `store path/status/verify/gc/pin/unpin`, `projects list/forget`                                                                     | Inspect storage, verify content, and manage explicit retention roots.                                                     |
 | `deploy`, `docker init/build/run`                                                                                                   | Export supported production closures or generate and invoke a pinned Docker setup.                                        |
+| `next --turbopack`                                                                                                                  | Opt a supported Next.js project into external-store Turbopack roots.                                                      |
+| `completion bash\|zsh\|fish`                                                                                                        | Generate static shell completions for built-in commands and global options.                                               |
 | `self-update`                                                                                                                       | Update the zyrk executable itself from the latest GitHub release (SHA-256 verified).                                      |
 | `publish`, `unpublish`, `access`, `deprecate`, `dist-tag`, `owner`, `token`, `adduser`, `login`, `logout`, `whoami`, `ping`, `pack` | Explicitly delegate to your npm CLI.                                                                                      |
 
@@ -456,7 +459,7 @@ own options and configuration.
 ## Develop and contribute
 
 ```bash
-npm install --global zyrk@0.6.6  # bootstrap the CLI, once per machine
+curl -fsSL https://raw.githubusercontent.com/kingjethro999/zyrk/main/install.sh | sh  # bootstrap the CLI, once per machine
 zyrk install --frozen-lockfile
 zyrk run setup:hooks
 zyrk run typecheck
@@ -466,42 +469,36 @@ zyrk run format:check
 zyrk run format
 ```
 
-Linux and macOS development, CI, and release verification use zyrk to install
-the repository's dependencies. The Windows contract job continues to use npm
-while native Windows filesystem and link behavior is being validated. npm is
+On Windows PowerShell, bootstrap with `install.ps1`; npm carries legacy `0.8.9`
+only. Linux and macOS development, CI, and release verification use zyrk to
+install the repository's dependencies. The Windows contract job continues to use
+npm while native Windows filesystem and link behavior is being validated. npm is
 also used to publish the package; that is a registry operation, not a project
 dependency install. Vercel deployments should set the install command to
 the commands in [web/vercel.json](web/vercel.json) and set the Vercel project
-root directory to `web/`. The included site uses zyrk for project dependencies
-after npm bootstraps the CLI.
+root directory to `web/`. The included site installs project dependencies with
+zyrk after bootstrapping the CLI via `install.sh`.
 
 The commit hook runs the full check gate, increments the version in
 `package.json`, `package-lock.json`, and `VERSION`, and creates a matching version
 tag after the commit. Keep changes focused and never bypass the hooks.
 
-CI checks pushed commits and pull requests. The
-[npm publishing action](.github/workflows/npm-publish.yml) runs when the commit
-hook's version tag is pushed, verifies formatting, typecheck, build, tests, and
-the tag/version match, then publishes that exact commit. A manual workflow
-dispatch can publish a prior version tag for release backfills. Dependabot and a scheduled advisory check supplement CI; an
-unavailable advisory service fails separately from a clean result.
+CI checks pushed commits and pull requests (including the `web/` typecheck,
+lint, and build job). The [GitHub release workflow](.github/workflows/release.yml)
+runs when a version tag is pushed, verifies formatting, typecheck, build, tests,
+and the tag/version match in a read-only build job, then publishes the tarball
+and SHA-256 checksum in a separate publish job. The
+[npm publishing action](.github/workflows/npm-publish.yml) is manual
+`workflow_dispatch` only for release backfills while npm publishing is
+unavailable. [Dependabot](.github/dependabot.yml) and a scheduled advisory
+check (`.github/workflows/security.yml`, auditing `.` and `web`) supplement CI;
+an unavailable advisory service fails separately from a clean result.
 
 The contributor guide is [AGENTS.md](AGENTS.md). Bug reports and reproducible
 compatibility cases belong in
 [GitHub issues](https://github.com/kingjethro999/zyrk/issues).
 
-## Naming and local state
-
-The project was renamed from snpm to **zyrk**. The shared-store philosophy,
-version isolation, mutation policy, and security requirements remain the same.
-Current CLI/configuration uses `zyrk` / `ZYRK`, and lock metadata uses the `zyrk`
-namespace. Pre-rename stores and lock metadata are not migrated automatically.
-Keep existing data until an explicit migration is supported.
-
-## License
-
-[MIT](LICENSE). If you want to support development,
-[sponsor the maintainer](https://github.com/sponsors/kingjethro999).
+## Additional behavior and compatibility notes
 
 Root `package.json` dependency overrides support exact specifications, nested and
 version-qualified selectors, self rules (`.`), and `$direct` references. Direct
@@ -615,3 +612,16 @@ concepts, compatibility, script trust, and troubleshooting index. It makes no
 external search requests; the detailed repository Markdown remains linked as
 source material. All section links and readable examples remain available
 without JavaScript.
+
+## Naming and local state
+
+The project was renamed from snpm to **zyrk**. The shared-store philosophy,
+version isolation, mutation policy, and security requirements remain the same.
+Current CLI/configuration uses `zyrk` / `ZYRK`, and lock metadata uses the `zyrk`
+namespace. Pre-rename stores and lock metadata are not migrated automatically.
+Keep existing data until an explicit migration is supported.
+
+## License
+
+[MIT](LICENSE). If you want to support development,
+[sponsor the maintainer](https://github.com/sponsors/kingjethro999).
