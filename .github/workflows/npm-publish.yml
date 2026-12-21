@@ -25,9 +25,15 @@ jobs:
     outputs:
       commit: ${{ steps.revision.outputs.commit }}
     steps:
+      - name: Validate release tag input
+        env:
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.version || github.ref }}
+          ref: ${{ inputs.version }}
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "24"
@@ -37,7 +43,7 @@ jobs:
       - run: zyrk run check
       - run: test "$(cat VERSION)" = "$RELEASE_TAG"
         env:
-          RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.version }}
       - id: revision
         run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -49,19 +55,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "24"
           registry-url: https://registry.npmjs.org/
       - run: npm install --global zyrk@0.6.6
       - run: zyrk install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - run: npm publish --tag backfill
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - run: npm publish
-        if: github.event_name != 'workflow_dispatch'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

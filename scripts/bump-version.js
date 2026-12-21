@@ -28,24 +28,56 @@ export function nextVersion(version) {
   return `${major}.${minor}.${patch + 1}`;
 }
 
+function writeFileAtomic(targetPath, contents) {
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, contents);
+    fs.renameSync(tmpPath, targetPath);
+  } catch (error) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      /* Temp file may not exist yet. */
+    }
+    throw error;
+  }
+}
+
 function main() {
   const packagePath = path.join(root, "package.json");
+  const versionPath = path.join(root, "VERSION");
   const pkg = JSON.parse(fs.readFileSync(packagePath, "utf8"));
+  if (fs.existsSync(versionPath)) {
+    const currentTag = fs.readFileSync(versionPath, "utf8").trim();
+    if (currentTag !== `v${pkg.version}`) {
+      throw new Error(
+        `VERSION (${currentTag}) does not match package.json (v${pkg.version}).`,
+      );
+    }
+  }
   pkg.version = nextVersion(pkg.version);
-  fs.writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
+  writeFileAtomic(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
   const lockPath = path.join(root, "package-lock.json");
   if (fs.existsSync(lockPath)) {
     const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
     lock.version = pkg.version;
     if (lock.packages?.[""]) lock.packages[""].version = pkg.version;
-    fs.writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+    writeFileAtomic(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
   }
-  fs.writeFileSync(path.join(root, "VERSION"), `v${pkg.version}\n`);
+  writeFileAtomic(versionPath, `v${pkg.version}\n`);
   console.log(`Version bumped to v${pkg.version}`);
 }
 
 const invokedPath =
-  process.argv[1] === undefined ? undefined : path.resolve(process.argv[1]);
-if (invokedPath === fileURLToPath(import.meta.url)) {
+  process.argv[1] === undefined
+    ? undefined
+    : (() => {
+        try {
+          return fs.realpathSync(process.argv[1]);
+        } catch {
+          return path.resolve(process.argv[1]);
+        }
+      })();
+if (invokedPath === fs.realpathSync(fileURLToPath(import.meta.url))) {
   main();
 }

@@ -238,10 +238,8 @@ async function main() {
       "style.css": '@import "tailwindcss";\n',
       "vite.config.js":
         'import { defineConfig } from "vite";\nimport tailwindcss from "@tailwindcss/vite";\nexport default defineConfig({ plugins: [tailwindcss()] });\n',
-      "react-render.mjs":
-        'import assert from "node:assert/strict";\nimport React from "react";\nimport { renderToStaticMarkup } from "react-dom/server";\nimport { App } from "./app.js";\nassert.equal(React.version, "19.3.1");\nconst html = renderToStaticMarkup(React.createElement(App));\nassert.equal(html, \'<h1 class="text-3xl font-bold underline">shared-store-smoke</h1>\');\nconsole.log(JSON.stringify({react:React.version,html}));\n',
-      "app.test.js":
-        'import { expect, it } from "vitest";\nimport React from "react";\nimport { renderToStaticMarkup } from "react-dom/server";\nimport { lstat, realpath } from "node:fs/promises";\nimport { App } from "./app.js";\nit("renders hooks with one React instance through shared package links", async () => {\nexpect(React.version).toBe("19.3.1");\nexpect(renderToStaticMarkup(React.createElement(App))).toContain("shared-store-smoke");\nexpect((await lstat("node_modules/react")).isSymbolicLink()).toBe(true);\nexpect(await realpath("node_modules/react")).toContain("realizations");\n});\n',
+      "react-render.mjs": `import assert from "node:assert/strict";\nimport React from "react";\nimport { renderToStaticMarkup } from "react-dom/server";\nimport { App } from "./app.js";\nassert.equal(React.version, ${JSON.stringify(pins.react)});\nconst html = renderToStaticMarkup(React.createElement(App));\nassert.equal(html, '<h1 class="text-3xl font-bold underline">shared-store-smoke</h1>');\nconsole.log(JSON.stringify({react:React.version,html}));\n`,
+      "app.test.js": `import { expect, it } from "vitest";\nimport React from "react";\nimport { renderToStaticMarkup } from "react-dom/server";\nimport { lstat, realpath } from "node:fs/promises";\nimport { App } from "./app.js";\nit("renders hooks with one React instance through shared package links", async () => {\nexpect(React.version).toBe(${JSON.stringify(pins.react)});\nexpect(renderToStaticMarkup(React.createElement(App))).toContain("shared-store-smoke");\nexpect((await lstat("node_modules/react")).isSymbolicLink()).toBe(true);\nexpect(await realpath("node_modules/react")).toContain("realizations");\n});\n`,
       "preview.mjs":
         'import { preview } from "vite";\nconst server = await preview({ preview: { host: "127.0.0.1", port: 0, open: false } });\nconst address = server.httpServer.address();\nconsole.log(JSON.stringify({ port: address.port }));\nasync function close() { await new Promise(resolve => server.httpServer.close(resolve)); process.exit(0); }\nprocess.on("SIGTERM", close); process.on("SIGINT", close);\n',
     };
@@ -313,6 +311,10 @@ async function main() {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    let previewError;
+    preview.once("error", (error) => {
+      previewError = error;
+    });
     preview.stdout.on("data", (chunk) => {
       previewStdout += chunk;
     });
@@ -322,12 +324,13 @@ async function main() {
     const expires = Date.now() + 30000;
     let port;
     while (Date.now() < expires) {
+      if (previewError) break;
       const match = previewStdout.match(/\{"port":(\d+)\}/);
       if (match) {
         port = Number(match[1]);
         break;
       }
-      if (preview.exitCode !== null) break;
+      if (preview.exitCode !== null || preview.signalCode !== null) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await writeFile(
@@ -394,8 +397,8 @@ async function main() {
     await persist();
     throw new Error(summary.error);
   } finally {
-    if (preview && preview.exitCode === null) {
-      const stopped = once(preview, "exit");
+    if (preview && preview.exitCode === null && preview.signalCode === null) {
+      const stopped = once(preview, "exit").catch(() => {});
       preview.kill("SIGTERM");
       const timer = setTimeout(() => preview.kill("SIGKILL"), 3000);
       await stopped;

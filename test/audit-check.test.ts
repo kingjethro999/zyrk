@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyAudit } from "../scripts/audit-check.mjs";
+import { aggregateOutcomes, classifyAudit } from "../scripts/audit-check.mjs";
 
 const report = (total = 0): string =>
   JSON.stringify({
@@ -66,4 +66,25 @@ describe("dependency audit result classification", () => {
       });
     },
   );
+  it("aggregates multiple directory audit outcomes conservatively", () => {
+    expect(aggregateOutcomes([])).toEqual({ kind: "unavailable", exitCode: 2 });
+    expect(
+      aggregateOutcomes([
+        { kind: "clean", exitCode: 0, total: 0 },
+        { kind: "clean", exitCode: 0, total: 0 },
+      ]),
+    ).toEqual({ kind: "clean", exitCode: 0, total: 0 });
+    expect(
+      aggregateOutcomes([
+        { kind: "clean", exitCode: 0, total: 0 },
+        { kind: "vulnerabilities", exitCode: 1, total: 3 },
+      ]),
+    ).toEqual({ kind: "vulnerabilities", exitCode: 1, total: 3 });
+    expect(
+      aggregateOutcomes([
+        { kind: "vulnerabilities", exitCode: 1, total: 3 },
+        { kind: "unavailable", exitCode: 2 },
+      ]),
+    ).toEqual({ kind: "unavailable", exitCode: 2 });
+  });
 });

@@ -8,6 +8,12 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
+if (/[\r\n\0,"]/.test(repository)) {
+  console.error(
+    "store-ownership-smoke: repository path contains characters unsupported by Docker --mount.",
+  );
+  process.exit(1);
+}
 const image =
   "node:24-bookworm-slim@sha256:a5f4366e834695d5f363b920c104953a535d3a9864d1bdf74566a0ebe01daee5";
 const name = `zyrk-ownership-smoke-${randomUUID()}`;

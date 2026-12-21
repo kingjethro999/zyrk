@@ -51,9 +51,11 @@ async function main() {
   const project = path.join(scratch, "project"),
     store = path.join(scratch, "store");
   const dockerConfig = path.join(scratch, "docker-config");
+  const home = path.join(scratch, "home");
   await Promise.all([
     mkdir(project),
     mkdir(dockerConfig),
+    mkdir(home),
     mkdir(path.join(scratch, "config")),
   ]);
   const userconfig = path.join(scratch, "user.npmrc"),
@@ -66,7 +68,7 @@ async function main() {
   // Docker credentials, and zyrk policy/store overrides never enter the fixture.
   const env = {
     PATH: process.env.PATH,
-    HOME: os.homedir(),
+    HOME: home,
     LANG: "C.UTF-8",
     TMPDIR: scratch,
     XDG_CONFIG_HOME: path.join(scratch, "config"),
@@ -161,7 +163,29 @@ async function main() {
           throw new Error(
             `Buildx download failed with HTTP ${response.status}.`,
           );
-        bytes = Buffer.from(await response.arrayBuffer());
+        const maxBytes = 100 * 1024 * 1024;
+        if (!response.body)
+          throw new Error("Buildx download returned no response body.");
+        const reader = response.body.getReader();
+        const chunks = [];
+        let received = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            received += value.byteLength;
+            if (received > maxBytes) {
+              await reader.cancel();
+              throw new Error(
+                "Temporary Buildx download exceeded 100 MiB limit.",
+              );
+            }
+            chunks.push(value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        bytes = Buffer.concat(chunks, received);
       }
       if (
         bytes.length > 100 * 1024 * 1024 ||

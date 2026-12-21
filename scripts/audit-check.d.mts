@@ -10,4 +10,8 @@ export function classifyAudit(result: {
   error?: unknown;
 }): AuditOutcome;
 
-export function runAudit(): number;
+export function aggregateOutcomes(
+  outcomes: readonly AuditOutcome[],
+): AuditOutcome;
+
+export function runAudit(dirs?: readonly string[]): number;

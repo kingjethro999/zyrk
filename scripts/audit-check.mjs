@@ -44,27 +44,43 @@ export function classifyAudit(result) {
   return { kind: "clean", exitCode: 0, total: 0 };
 }
 
-export function runAudit() {
-  const result = spawnSync("npm", ["audit", "--json", "--audit-level=low"], {
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  const outcome = classifyAudit(result);
-  if (outcome.kind === "clean")
-    console.log(
-      "Dependency audit completed: no known vulnerabilities reported.",
-    );
-  else if (outcome.kind === "vulnerabilities")
-    console.error(
-      `Dependency audit completed: ${outcome.total} known vulnerabilities reported. Run npm audit locally to review affected packages.`,
-    );
-  else
-    console.error(
-      "Dependency audit unavailable: npm failed, timed out, or returned an invalid report. This is not a clean audit; inspect registry availability and retry.",
-    );
-  return outcome.exitCode;
+export function aggregateOutcomes(outcomes) {
+  if (outcomes.length === 0) return { kind: "unavailable", exitCode: 2 };
+  if (outcomes.some((outcome) => outcome.kind === "unavailable"))
+    return { kind: "unavailable", exitCode: 2 };
+  const total = outcomes.reduce((sum, outcome) => sum + outcome.total, 0);
+  if (total > 0) return { kind: "vulnerabilities", exitCode: 1, total };
+  return { kind: "clean", exitCode: 0, total: 0 };
+}
+
+export function runAudit(dirs = ["."]) {
+  const targets = dirs.length > 0 ? dirs : ["."];
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  const outcomes = [];
+  for (const dir of targets) {
+    const result = spawnSync(npm, ["audit", "--json", "--audit-level=low"], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 120_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const outcome = classifyAudit(result);
+    outcomes.push(outcome);
+    if (outcome.kind === "clean")
+      console.log(
+        `Dependency audit completed (${dir}): no known vulnerabilities reported.`,
+      );
+    else if (outcome.kind === "vulnerabilities")
+      console.error(
+        `Dependency audit completed (${dir}): ${outcome.total} known vulnerabilities reported. Run npm audit locally to review affected packages.`,
+      );
+    else
+      console.error(
+        `Dependency audit unavailable (${dir}): npm failed, timed out, or returned an invalid report. This is not a clean audit; inspect registry availability and retry.`,
+      );
+  }
+  return aggregateOutcomes(outcomes).exitCode;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  process.exitCode = runAudit();
+  process.exitCode = runAudit(process.argv.slice(2));

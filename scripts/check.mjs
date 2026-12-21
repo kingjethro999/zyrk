@@ -9,23 +9,25 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-const isWindows = process.platform === "win32";
-const localBin = (name) =>
-  path.join(root, "node_modules", ".bin", isWindows ? `${name}.cmd` : name);
+const tscEntry = path.join(root, "node_modules", "typescript", "bin", "tsc");
+const vitestEntry = path.join(root, "node_modules", "vitest", "vitest.mjs");
 
 const steps = [
-  ["typecheck", localBin("tsc"), ["-p", "tsconfig.json"]],
-  ["build", localBin("tsc"), ["-p", "tsconfig.build.json"]],
-  ["test", localBin("vitest"), ["run"]],
+  ["typecheck", tscEntry, ["-p", "tsconfig.json"]],
+  ["build", tscEntry, ["-p", "tsconfig.build.json"]],
+  ["test", vitestEntry, ["run"]],
 ];
 
-for (const [name, command, args] of steps) {
-  if (!existsSync(command)) {
-    console.error(`check: missing ${command}; run zyrk install first`);
+for (const [name, entry, args] of steps) {
+  if (!existsSync(entry)) {
+    console.error(`check: missing ${entry}; run zyrk install first`);
     process.exit(1);
   }
   console.log(`\n--- zyrk check: ${name} ---`);
-  const result = spawnSync(command, args, { stdio: "inherit", cwd: root });
+  const result = spawnSync(process.execPath, [entry, ...args], {
+    stdio: "inherit",
+    cwd: root,
+  });
   if (result.error) {
     console.error(`check: ${name} failed to start: ${result.error.message}`);
     process.exit(1);

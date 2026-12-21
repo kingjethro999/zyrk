@@ -9,13 +9,15 @@ if [ -x node_modules/.bin/prettier ]; then
   git diff --cached --name-only --diff-filter=ACMR -z | xargs -0 -r git add --
 else
   echo "pre-commit: prettier is not installed; run zyrk install before committing." >&2
+  exit 1
 fi
 
 # Check first: a broken commit must never land, and no version is spent on it.
-if [ -x node_modules/.bin/tsc ]; then
-  node bin/zyrk.js run check
+if [ -f node_modules/typescript/bin/tsc ]; then
+  node scripts/check.mjs
 else
   echo "pre-commit: the TypeScript toolchain is not installed; run zyrk install before committing." >&2
+  exit 1
 fi
 
 # The first commit records v0.0.1. Every later commit bumps the version.
