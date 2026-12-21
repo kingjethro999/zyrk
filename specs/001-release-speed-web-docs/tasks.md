@@ -15,10 +15,10 @@
 
 ## Phase 3: User Story 3 — Bundled-Payload Policy & Nested Fixtures (P2)
 
-- [ ] T006 Restrict `assertSupportedSourcePayload()` in `src/install/source-policy.ts` to the top-level path segment (case-insensitive)
-- [ ] T007 Update `test/install-source-policy.test.ts` to reject top-level/case-variant `node_modules` and allow nested test fixtures
-- [ ] T008 Verify `tsc` + `test/install-source-policy.test.ts` and record baseline warm `web/` install timing
-- [ ] T009 Commit US3 changes atomically
+- [x] T006 Restrict `assertSupportedSourcePayload()` in `src/install/source-policy.ts` to the top-level path segment (case-insensitive)
+- [x] T007 Update `test/install-source-policy.test.ts` to reject top-level/case-variant `node_modules` and allow nested test fixtures
+- [x] T008 Verify `tsc` + `test/install-source-policy.test.ts` and record baseline warm `web/` install timing
+- [x] T009 Commit US3 changes atomically
 
 ## Phase 4: User Story 2 — Fast Shared Realization Reuse & Verification (P1)
 

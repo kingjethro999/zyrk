@@ -89,7 +89,7 @@ it("rejects bundled payloads that would shadow the selected graph and retains th
   }
 });
 
-it("rejects case-insensitive and nested node_modules payloads", () => {
+it("rejects top-level case-insensitive node_modules payloads while allowing nested test fixtures", () => {
   expect(() =>
     assertSupportedSourcePayload(
       { name: "pkg", version: "1.0.0" },
@@ -98,10 +98,15 @@ it("rejects case-insensitive and nested node_modules payloads", () => {
   ).toThrow(/bundled dependency payloads/);
   expect(() =>
     assertSupportedSourcePayload(
-      { name: "pkg", version: "1.0.0" },
+      { name: "resolve", version: "2.0.0-next.7" },
       {
-        manifest: { entries: [{ path: "dist/node_modules/hidden/index.js" }] },
+        manifest: {
+          entries: [
+            { path: "test/resolver/symlinked/_/node_modules/foo.js" },
+            { path: "test/shadowed_core/node_modules/util/index.js" },
+          ],
+        },
       },
     ),
-  ).toThrow(/bundled dependency payloads/);
+  ).not.toThrow();
 });
