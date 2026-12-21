@@ -58,7 +58,10 @@ jobs:
           node-version: "24"
       - run: sh ../install.sh && zyrk install --frozen-lockfile
       - run: npx tsc --noEmit
+      # eslint-config-next@16.5.3 omits next from its declared dependencies.
       - run: npm run lint
+        env:
+          NODE_PATH: ./node_modules
       - run: npm run build
 
   version-tag:
