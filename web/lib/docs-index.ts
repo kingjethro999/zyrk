@@ -3,7 +3,7 @@ export const docsIndex: readonly DocsEntry[] = [
   {
     id: "getting-started",
     title: "Getting started",
-    text: "Node.js 24 install.sh install.ps1 GitHub release legacy npm 0.8.9 bootstrap install package.json project scripts dev frozen offline prerequisites",
+    text: "Node.js 24 install.sh install.ps1 self-update GitHub release legacy npm 0.8.9 bootstrap install package.json project scripts dev frozen offline prerequisites",
   },
   {
     id: "how-it-works",
@@ -13,27 +13,37 @@ export const docsIndex: readonly DocsEntry[] = [
   {
     id: "commands",
     title: "Command reference",
-    text: "install add remove update run exec dev dlx create approve-builds completion doctor repair store gc projects import deploy docker audit patch why list next self-update",
+    text: "install i fetch add remove update import run exec dev dlx create next turbopack list why doctor approve-builds rebuild audit patch patch-commit repair store gc pin unpin projects forget deploy docker self-update completion --plan --revoke --latest --workspace --recursive publish pack",
+  },
+  {
+    id: "workspaces-overrides",
+    title: "Workspaces and overrides",
+    text: "workspace recursive import from npm overrides nested selectors direct fingerprint root-only live members",
   },
   {
     id: "compatibility",
     title: "Compatibility",
-    text: "Linux macOS Windows ACL Node.js Next.js webpack turbopack native exports ELF N-API frameworks platforms",
+    text: "Linux macOS Windows ACL Node.js Next.js 16.4.2 16.5.3 React 19.3.1 webpack turbopack native exports ELF N-API frameworks smoke gate platforms",
   },
   {
     id: "script-trust",
     title: "Script trust",
-    text: "preinstall install postinstall approve-builds rebuild revoke deniedBuilds zyrk-workspace.json permissions sandbox private builds",
+    text: "preinstall install postinstall approve-builds rebuild revoke deniedBuilds mutablePackages zyrk-workspace.json permissions sandbox private builds .zyrk-local",
+  },
+  {
+    id: "patching-deploy",
+    title: "Patching, recovery, and deploy",
+    text: "patch patch-commit .zyrk/patches repair store verify full gc dry-run grace period deploy dist-runtime docker init build run Dockerfile completion bash zsh fish",
   },
   {
     id: "troubleshooting",
     title: "Troubleshooting",
-    text: "ZYRK_LOCK_MISMATCH ZYRK_RESOLUTION_FAILED ZYRK_OFFLINE_MISSING network timeout deadline milliseconds slow connections missing script repair doctor global",
+    text: "ZYRK_LOCK_MISMATCH ZYRK_RESOLUTION_FAILED ZYRK_OFFLINE_MISSING ZYRK_STORE_CORRUPT ZYRK_GLOBAL_INSTALL_UNSUPPORTED ZYRK_RESOLVE_TIMEOUT_MS ZYRK_EXTRACT_TIMEOUT_MS ZYRK_REQUEST_TIMEOUT_MS ZYRK_FETCH_TIMEOUT_MS self-update source checkout network timeout deadline milliseconds slow connections missing script repair doctor global",
   },
   {
     id: "sources",
     title: "Sources and policies",
-    text: "README security reporting contribution license compatibility evidence github releases limitations",
+    text: "README security reporting contribution license compatibility evidence turbopack framework smoke github releases limitations",
   },
 ];
 

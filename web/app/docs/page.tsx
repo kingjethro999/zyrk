@@ -13,37 +13,99 @@ export const metadata: Metadata = {
 };
 
 const commands = [
-  ["zyrk install", "Install the project graph from its lock or resolve it."],
   [
-    "zyrk install --frozen-lockfile",
-    "Require a compatible lock without refreshing selections.",
+    "zyrk install / i",
+    "Install the locked or newly resolved graph (--frozen-lockfile, --offline, --ignore-scripts, --lockfile-only, --plan, --omit=dev, -D, -E, --registry=URL).",
   ],
-  ["zyrk add prettier", "Add a dependency to the current project."],
-  ["zyrk remove prettier", "Remove a direct dependency and refresh the graph."],
-  ["zyrk update", "Update dependencies within their declared ranges."],
-  ["zyrk dev", "Run the declared dev script from its project directory."],
+  [
+    "zyrk fetch --frozen-lockfile",
+    "Prefetch and verify locked sources without linking node_modules or running scripts (--offline supported).",
+  ],
+  [
+    "zyrk add prettier",
+    "Add dependencies transactionally (-D, -O, -E, --plan, --ignore-scripts, --lockfile-only).",
+  ],
+  [
+    "zyrk remove prettier",
+    "Remove direct dependencies and refresh the graph (--plan, --ignore-scripts, --lockfile-only).",
+  ],
+  [
+    "zyrk update [pkg]",
+    "Update dependencies within declared ranges, or jump to newest with --latest (--plan, -E).",
+  ],
+  [
+    "zyrk import --from npm",
+    "Adopt supported npm v2/v3 package-lock.json selections without reselecting versions.",
+  ],
+  [
+    "zyrk run / zyrk dev",
+    "Run a declared script in its package directory (--workspace <name-or-path>, --recursive).",
+  ],
   [
     "zyrk exec tsc --noEmit",
-    "Run an installed executable without fetching a tool.",
+    "Run an installed local executable without fetching (--workspace supported).",
   ],
   ["zyrk dlx <package>", "Fetch and run a temporary tool environment."],
   [
     "zyrk create next-app web",
-    "Scaffold a supported initializer and install with Zyrk.",
-  ],
-  [
-    "zyrk approve-builds",
-    "Inspect lifecycle build candidates and their exact sources.",
+    "Scaffold a supported initializer and install dependencies with Zyrk.",
   ],
   [
     "zyrk next --turbopack",
     "Opt a supported Next.js project into external-store Turbopack roots.",
   ],
   [
-    "zyrk self-update",
-    "Update the zyrk CLI itself from the latest verified GitHub release.",
+    "zyrk list / why <pkg>",
+    "Inspect the installed graph or explain why a package instance was selected (--workspace, --json).",
   ],
-  ["zyrk store gc --dry-run", "Preview eligible cleanup before applying it."],
+  [
+    "zyrk doctor",
+    "Run read-only diagnostics for project files, links, policy, and install state (--workspace, --json).",
+  ],
+  [
+    "zyrk approve-builds",
+    "Review exact lifecycle build candidates without executing code (--all, --revoke <source-id...>).",
+  ],
+  [
+    "zyrk rebuild --offline",
+    "Rebuild the complete approved locked graph into a new private generation.",
+  ],
+  [
+    "zyrk audit",
+    "Query exact selected versions under the project privacy policy (--audit-level, --offline).",
+  ],
+  [
+    "zyrk patch / patch-commit",
+    "Open a private editing area for a package source and commit a portable patch.",
+  ],
+  [
+    "zyrk repair --offline",
+    "Reconstruct project links from verified locked sources without editing shared inodes.",
+  ],
+  [
+    "zyrk store <action>",
+    "Manage the per-user store: path, status, verify --full, gc [--dry-run], pin, unpin.",
+  ],
+  [
+    "zyrk projects list / forget",
+    "List registered projects or drop an explicit retention root.",
+  ],
+  [
+    "zyrk deploy --out <dir>",
+    "Export a supported self-contained production closure (--omit=dev, --files, --entry).",
+  ],
+  [
+    "zyrk docker init/build/run",
+    "Generate, build, and run a pinned Docker setup (SHA-256 Node image, SHA-512 CLI artifact).",
+  ],
+  [
+    "zyrk self-update",
+    "Update the zyrk executable itself from the latest verified GitHub release (--check, --force, --version).",
+  ],
+  [
+    "zyrk completion <shell>",
+    "Generate static bash, zsh, or fish completions without running package code or network calls.",
+  ],
   ["zyrk --help", "Show the command list and global options."],
 ];
 
@@ -79,7 +141,8 @@ const compatibility: ReadonlyArray<{
   },
   {
     area: "Next.js",
-    status: "Pinned Linux x64 evidence for Next.js 16.4.2.",
+    status:
+      "Pinned Linux x64 evidence for Next.js 16.4.2; this docs site runs Next.js 16.5.3 + React 19.3.1.",
     notes: (
       <>
         Webpack is verified; Turbopack requires the explicit{" "}
@@ -87,6 +150,12 @@ const compatibility: ReadonlyArray<{
         Next version or platform.
       </>
     ),
+  },
+  {
+    area: "Framework smoke gate",
+    status: "Opt-in pinned Linux fixture (React, Vite, Vitest, Tailwind).",
+    notes:
+      "Uses native zyrk install with default deny policy and a recorded lock. Results apply only to the exact tested versions and platform.",
   },
   {
     area: "Native exports",
@@ -194,7 +263,9 @@ export default function DocsPage() {
                   https://raw.githubusercontent.com/kingjethro999/zyrk/main/install.ps1
                   | iex
                 </code>
-                . The npm registry carries legacy <code>zyrk@0.8.9</code> only (
+                . Update later with <code>zyrk self-update</code> (or rerun the
+                installer). The npm registry carries legacy{" "}
+                <code>zyrk@0.8.9</code> only (
                 <code>npm install --global zyrk@0.8.9</code>).
               </p>
               <p>
@@ -260,16 +331,60 @@ export default function DocsPage() {
               <p>
                 Use <code>zyrk &lt;script&gt;</code> as a shortcut for{" "}
                 <code>zyrk run &lt;script&gt;</code>. Zyrk never installs
-                packages globally; use npm directly for global tools. Native
-                commands show focused usage, options, and examples with{" "}
-                <code>zyrk &lt;command&gt; --help</code>; registry commands
-                continue to show npm help.
+                packages globally; use npm directly for global tools. Registry
+                publishing and account commands (<code>publish</code>,{" "}
+                <code>unpublish</code>, <code>access</code>,{" "}
+                <code>deprecate</code>, <code>dist-tag</code>,{" "}
+                <code>owner</code>, <code>token</code>, <code>adduser</code>,{" "}
+                <code>login</code>, <code>logout</code>, <code>whoami</code>,{" "}
+                <code>ping</code>, <code>pack</code>) explicitly delegate to
+                your npm CLI. Native commands show focused usage, options, and
+                examples with <code>zyrk &lt;command&gt; --help</code>.
               </p>
               <SectionNavigation id="commands" />
             </section>
 
+            <section id="workspaces-overrides" className="docs-section">
+              <p className="docs-kicker">04 · WORKSPACES &amp; OVERRIDES</p>
+              <h2>Manage multi-package repos and pinned overrides.</h2>
+              <p>
+                Standard <code>package.json</code> workspaces use one root lock
+                and a recoverable transaction across every importer projection.
+                Workspace packages stay live editable directories; independent
+                registry closures continue to reuse shared realizations.
+              </p>
+              <DocsCodeBlock
+                code={
+                  "zyrk install\nzyrk run --workspace app start\nzyrk run --recursive build\nzyrk import --from npm"
+                }
+              />
+              <ul>
+                <li>
+                  Run install or dependency edits from the workspace root or a
+                  member directory; root registry policy applies to every
+                  member.
+                </li>
+                <li>
+                  Filters are exact workspace names or relative paths, never
+                  arbitrary glob expressions. Recursive runs execute in
+                  dependency order.
+                </li>
+                <li>
+                  Root <code>overrides</code> support exact specifications,
+                  nested and version-qualified selectors, self rules (
+                  <code>.</code>), and <code>$direct</code> references. Member
+                  overrides are ignored, matching npm root-only policy.
+                </li>
+                <li>
+                  Override rule order is recorded in the manifest fingerprint so
+                  frozen installs reject policy drift.
+                </li>
+              </ul>
+              <SectionNavigation id="workspaces-overrides" />
+            </section>
+
             <section id="compatibility" className="docs-section">
-              <p className="docs-kicker">04 · COMPATIBILITY</p>
+              <p className="docs-kicker">05 · COMPATIBILITY</p>
               <h2>Check the tested boundary before adopting.</h2>
               <p>
                 CI results, framework fixtures, and native store behavior are
@@ -299,7 +414,7 @@ export default function DocsPage() {
             </section>
 
             <section id="script-trust" className="docs-section">
-              <p className="docs-kicker">05 · LIFECYCLE SCRIPTS</p>
+              <p className="docs-kicker">06 · LIFECYCLE SCRIPTS</p>
               <h2>Review builds before they run.</h2>
               <p>
                 Interactive install lets you select exact package build
@@ -330,13 +445,67 @@ export default function DocsPage() {
               <p>
                 Interactive and manual exact-source approvals are recorded in{" "}
                 <code>zyrk-workspace.json</code>. User-level denies override
-                project approvals.
+                project approvals. Revoke a previously granted source without
+                running package code using{" "}
+                <code>zyrk approve-builds --revoke &lt;source-id&gt;</code>,
+                which records <code>deniedBuilds</code> in{" "}
+                <code>zyrk-workspace.json</code>.
+              </p>
+              <p>
+                Packages that need writes (and packages declaring{" "}
+                <code>
+                  &quot;zyrk&quot;: &#123; &quot;mutablePackages&quot;: [...]
+                  &#125;
+                </code>
+                ) receive partial private copies under <code>.zyrk-local/</code>{" "}
+                along with their dependencies and dependents; unrelated packages
+                remain linked to the shared store.
               </p>
               <SectionNavigation id="script-trust" />
             </section>
 
+            <section id="patching-deploy" className="docs-section">
+              <p className="docs-kicker">
+                07 · PATCHING, RECOVERY &amp; DEPLOY
+              </p>
+              <h2>Patch privately, recover safely, export cleanly.</h2>
+              <p>
+                Commit portable source-bound patches under{" "}
+                <code>.zyrk/patches/</code> while keeping{" "}
+                <code>.zyrk-local/</code> private. Store cleanup uses recorded
+                project roots, pins, leases, a coordination lock, and a 30-day
+                grace period—preview with <code>zyrk store gc --dry-run</code>{" "}
+                before collecting.
+              </p>
+              <DocsCodeBlock
+                code={
+                  "zyrk patch left-pad\nzyrk patch-commit <editing-dir>\nzyrk store verify --full\nzyrk store gc --dry-run\nzyrk deploy --out ./dist-runtime --omit=dev --files dist --entry dist/server.js\nzyrk completion bash > zyrk-completion.bash"
+                }
+              />
+              <ul>
+                <li>
+                  <code>zyrk deploy</code> validates links stay inside the
+                  output, excludes the host store, and rejects credentials or
+                  escaping paths.
+                </li>
+                <li>
+                  <code>zyrk docker init</code> requires a SHA-256-pinned Node
+                  image and SHA-512-pinned CLI tarball, generating reviewable{" "}
+                  <code>Dockerfile</code>, <code>.dockerignore</code>,{" "}
+                  <code>zyrk-docker.json</code>, and <code>ZYRK_DOCKER.md</code>
+                  .
+                </li>
+                <li>
+                  <code>zyrk completion bash|zsh|fish</code> prints static
+                  completions for built-in commands and global options without
+                  network requests or package scripts.
+                </li>
+              </ul>
+              <SectionNavigation id="patching-deploy" />
+            </section>
+
             <section id="troubleshooting" className="docs-section">
-              <p className="docs-kicker">06 · TROUBLESHOOTING</p>
+              <p className="docs-kicker">08 · TROUBLESHOOTING</p>
               <h2>Start with the state Zyrk reports.</h2>
               <dl className="docs-troubleshooting">
                 <div>
@@ -350,14 +519,46 @@ export default function DocsPage() {
                   </dd>
                 </div>
                 <div>
-                  <dt>Resolver deadline</dt>
+                  <dt>Resolver or extraction deadline</dt>
                   <dd>
                     For <code>ZYRK_RESOLUTION_FAILED</code> with a
                     resolution-deadline message, increase{" "}
-                    <code>ZYRK_RESOLVE_TIMEOUT_MS</code> (1–900000 ms). Request
-                    and archive-download deadlines use{" "}
+                    <code>ZYRK_RESOLVE_TIMEOUT_MS</code> (1–900000 ms). Archive
+                    extraction uses <code>ZYRK_EXTRACT_TIMEOUT_MS</code>{" "}
+                    (1–900000 ms); request and whole-fetch deadlines use{" "}
                     <code>ZYRK_REQUEST_TIMEOUT_MS</code> and{" "}
                     <code>ZYRK_FETCH_TIMEOUT_MS</code> (1–3600000 ms).
+                  </dd>
+                </div>
+                <div>
+                  <dt>
+                    <code>ZYRK_STORE_CORRUPT</code>
+                  </dt>
+                  <dd>
+                    A cached object, manifest, or realization failed
+                    verification before reuse. Inspect with{" "}
+                    <code>zyrk store verify --full</code>, then reconstruct
+                    replacement instances with <code>zyrk repair</code>; never
+                    edit shared store files in place.
+                  </dd>
+                </div>
+                <div>
+                  <dt>
+                    <code>ZYRK_GLOBAL_INSTALL_UNSUPPORTED</code>
+                  </dt>
+                  <dd>
+                    Zyrk intentionally rejects global installs. Use{" "}
+                    <code>npm install --global &lt;package&gt;</code> directly.
+                  </dd>
+                </div>
+                <div>
+                  <dt>
+                    <code>self-update</code> from a source checkout
+                  </dt>
+                  <dd>
+                    <code>zyrk self-update</code> refuses to modify a TypeScript
+                    source checkout. Update checkouts with <code>git pull</code>
+                    , or install a released build with <code>install.sh</code>.
                   </dd>
                 </div>
                 <div>
@@ -406,7 +607,7 @@ export default function DocsPage() {
             </section>
 
             <section id="sources" className="docs-section docs-sources">
-              <p className="docs-kicker">07 · SOURCES</p>
+              <p className="docs-kicker">09 · SOURCES</p>
               <h2>Read the detailed contract.</h2>
               <p>
                 This site’s quick guide is maintained with the CLI source. The
@@ -426,6 +627,16 @@ export default function DocsPage() {
                   href={`${repository}/blob/main/docs/next-compatibility.md`}
                 >
                   Next.js evidence
+                </SourceLink>
+                <SourceLink
+                  href={`${repository}/blob/main/docs/next-turbopack.md`}
+                >
+                  Turbopack guide
+                </SourceLink>
+                <SourceLink
+                  href={`${repository}/blob/main/docs/framework-smoke.md`}
+                >
+                  Framework smoke gate
                 </SourceLink>
                 <SourceLink href={`${repository}/blob/main/SECURITY.md`}>
                   Security reporting

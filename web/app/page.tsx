@@ -123,6 +123,14 @@ const commands = [
     command: "zyrk create next-app web",
     detail: "Scaffold, then install with Zyrk",
   },
+  {
+    command: "zyrk deploy --out dist-runtime",
+    detail: "Export a self-contained production closure",
+  },
+  {
+    command: "zyrk self-update",
+    detail: "Update the CLI from GitHub releases",
+  },
 ];
 
 function StoreIllustration() {
@@ -629,8 +637,11 @@ export default function Home() {
           <div className="footer-column">
             <h3>Documentation</h3>
             <Link href="/docs#getting-started">Getting started</Link>
-            <Link href="/docs#how-it-works">Install and lockfiles</Link>
-            <Link href="/docs#commands">Run scripts</Link>
+            <Link href="/docs#commands">Command reference</Link>
+            <Link href="/docs#workspaces-overrides">
+              Workspaces &amp; overrides
+            </Link>
+            <Link href="/docs#patching-deploy">Deploy &amp; Docker</Link>
             <Link href="/docs#compatibility">Compatibility</Link>
           </div>
           <div className="footer-column">

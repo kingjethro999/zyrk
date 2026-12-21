@@ -23,6 +23,21 @@ it("searches commands, errors and trust vocabulary without interpreting markup",
   expect(searchDocs("Next.js Windows").map((entry) => entry.id)).toEqual([
     "compatibility",
   ]);
+  expect(searchDocs("self-update").map((entry) => entry.id)).toContain(
+    "commands",
+  );
+  expect(searchDocs("completion").map((entry) => entry.id)).toContain(
+    "commands",
+  );
+  expect(searchDocs("overrides").map((entry) => entry.id)).toEqual([
+    "workspaces-overrides",
+  ]);
+  expect(searchDocs("docker").map((entry) => entry.id)).toContain(
+    "patching-deploy",
+  );
+  expect(searchDocs("ZYRK_STORE_CORRUPT").map((entry) => entry.id)).toEqual([
+    "troubleshooting",
+  ]);
   expect(searchDocs("<script>alert(1)</script>")).toEqual([]);
   expect(searchDocs("")).toHaveLength(docsIndex.length);
   expect(searchDocs("xyz".repeat(100000))).toEqual([]);

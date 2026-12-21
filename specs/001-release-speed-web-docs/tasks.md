@@ -33,11 +33,11 @@
 
 ## Phase 5: User Story 4 — Complete Web Documentation & Search Index (P2)
 
-- [ ] T018 Update `web/app/docs/page.tsx` with all 23 native commands, delegated npm commands, `workspaces-overrides` and `patching-deploy` sections, updated getting-started/compatibility/script-trust/troubleshooting/sources
-- [ ] T019 Update `web/lib/docs-index.ts` to match section order and index all new commands, options, and error codes
-- [ ] T020 Update `web/app/page.tsx` command showcase and footer links for new sections
-- [ ] T021 Expand `test/docs-index.test.ts` to cover new commands, workflows, and error codes
-- [ ] T022 Verify `web/` typecheck, lint (`NODE_PATH=./node_modules`), build, and web Vitest suites, then commit US4 changes atomically
+- [x] T018 Update `web/app/docs/page.tsx` with all 23 native commands, delegated npm commands, `workspaces-overrides` and `patching-deploy` sections, updated getting-started/compatibility/script-trust/troubleshooting/sources
+- [x] T019 Update `web/lib/docs-index.ts` to match section order and index all new commands, options, and error codes
+- [x] T020 Update `web/app/page.tsx` command showcase and footer links for new sections
+- [x] T021 Expand `test/docs-index.test.ts` to cover new commands, workflows, and error codes
+- [x] T022 Verify `web/` typecheck, lint (`NODE_PATH=./node_modules`), build, and web Vitest suites, then commit US4 changes atomically
 
 ## Phase 6: Polish, Tags & Push
 
