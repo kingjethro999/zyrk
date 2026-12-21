@@ -20,6 +20,7 @@ REPO="kingjethro999/zyrk"
 NPM_VERSION="0.8.9"
 MODE="github"
 VERSION="${ZYRK_VERSION:-}"
+VERSION_SET=0
 
 usage() {
   cat <<EOF
@@ -39,9 +40,13 @@ while [ $# -gt 0 ]; do
     --version)
       [ $# -ge 2 ] || { echo "zyrk install: --version needs a value such as v0.9.9" >&2; exit 2; }
       VERSION="$2"
+      VERSION_SET=1
       shift
       ;;
-    --version=*) VERSION="${1#--version=}" ;;
+    --version=*)
+      VERSION="${1#--version=}"
+      VERSION_SET=1
+      ;;
     -h | --help)
       usage
       exit 0
@@ -53,6 +58,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ "$VERSION_SET" -eq 1 ] && [ -z "$VERSION" ]; then
+  echo "zyrk install: --version needs a non-empty value such as v0.9.9" >&2
+  exit 2
+fi
 
 # --- presentation ------------------------------------------------------------
 
@@ -96,7 +106,9 @@ else
     die "curl is required to download a zyrk release. Install curl, or rerun with --npm."
 
   work="$(mktemp -d)"
+  chmod 700 "$work"
   trap 'rm -rf "$work"' EXIT
+  trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
@@ -104,18 +116,27 @@ else
     step "Resolving the latest zyrk release"
     # The releases/latest page redirects to the newest tag. Reading the
     # redirect avoids the rate-limited API and any JSON parsing.
-    latest_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" ||
+    latest_url="$(curl --proto '=https' --tlsv1.2 --connect-timeout 30 -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" ||
       die "Could not reach GitHub. Check your network, or rerun with --npm to install zyrk@$NPM_VERSION."
-    VERSION="${latest_url##*/}"
+    case "$latest_url" in
+      "https://github.com/$REPO/releases/tag/"*)
+        VERSION="${latest_url#"https://github.com/$REPO/releases/tag/"}"
+        ;;
+      *)
+        die "GitHub returned an unexpected release URL. Pass a version with --version vX.Y.Z."
+        ;;
+    esac
   fi
   case "$VERSION" in
-    v[0-9]*.[0-9]*.[0-9]*) ;;
-    [0-9]*.[0-9]*.[0-9]*) VERSION="v$VERSION" ;;
-    *) die "Could not determine a release version (got '$VERSION'). Pass one with --version vX.Y.Z." ;;
+    v*) ;;
+    *) VERSION="v$VERSION" ;;
   esac
   case "$VERSION" in
-    *[!A-Za-z0-9.+-]*) die "Release version '$VERSION' contains unsupported characters." ;;
+    *..*) die "Release version '$VERSION' contains unsupported characters." ;;
   esac
+  if ! printf '%s\n' "$VERSION" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+    die "Could not determine a valid release version (got '$VERSION'). Pass one with --version vX.Y.Z."
+  fi
 
   # npm pack names the tarball <name>-<version>.tgz, for example zyrk-0.9.9.tgz.
   asset="zyrk-${VERSION#v}.tgz"
@@ -123,32 +144,40 @@ else
 
   step "Downloading $asset from release $VERSION"
   if [ -t 2 ]; then meter="--progress-bar"; else meter="-sS"; fi
-  curl -fL "$meter" "$base/$asset" -o "$work/$asset" ||
+  curl --proto '=https' --tlsv1.2 --connect-timeout 30 -fL "$meter" "$base/$asset" -o "$work/$asset" ||
     die "Release $VERSION has no downloadable '$asset'. Choose another release with --version, or rerun with --npm to install zyrk@$NPM_VERSION."
-  curl -fsSL "$base/$asset.sha256" -o "$work/$asset.sha256" ||
+  curl --proto '=https' --tlsv1.2 --connect-timeout 30 -fsSL "$base/$asset.sha256" -o "$work/$asset.sha256" ||
     die "Release $VERSION does not publish '$asset.sha256', so the download cannot be checked. Refusing to install it."
 
-  expected="$(awk '{print $1; exit}' "$work/$asset.sha256")"
+  expected="$(awk '{print $1; exit}' "$work/$asset.sha256" | tr '[:upper:]' '[:lower:]')"
   if command -v sha256sum >/dev/null 2>&1; then
-    actual="$(sha256sum "$work/$asset" | awk '{print $1}')"
+    digest_line="$(sha256sum "$work/$asset")" ||
+      die "Failed to compute SHA-256 digest for $asset."
   elif command -v shasum >/dev/null 2>&1; then
-    actual="$(shasum -a 256 "$work/$asset" | awk '{print $1}')"
+    digest_line="$(shasum -a 256 "$work/$asset")" ||
+      die "Failed to compute SHA-256 digest for $asset."
   else
     die "Neither sha256sum nor shasum is available to check the download. Refusing to install it."
   fi
-  [ -n "$expected" ] && [ "$actual" = "$expected" ] ||
+  actual="$(printf '%s\n' "$digest_line" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+  if ! printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{64}$'; then
+    die "Release digest file for $asset is malformed. Refusing to install it."
+  fi
+  [ "$actual" = "$expected" ] ||
     die "SHA-256 mismatch for $asset. The download is corrupt or was altered; nothing was installed."
   ok "SHA-256 matches the release digest"
 
   step "Installing zyrk ${VERSION#v} with npm"
-  npm install --global "$work/$asset" ||
+  npm install --global -- "$work/$asset" ||
     die "npm could not install $asset. Check npm's global directory permissions and retry."
 fi
 
 # --- verify ------------------------------------------------------------------
 
-command -v zyrk >/dev/null 2>&1 ||
-  die "zyrk was installed but is not on PATH. Add npm's global bin directory ($(npm prefix -g)/bin) to PATH."
+if ! command -v zyrk >/dev/null 2>&1; then
+  prefix="$(npm prefix -g 2>/dev/null || echo '<npm-prefix>')"
+  die "zyrk was installed but is not on PATH. Add npm's global bin directory ($prefix/bin) to PATH."
+fi
 
 printf '\n'
 ok "zyrk $(zyrk --version 2>/dev/null || echo '(version unavailable)') is ready"
