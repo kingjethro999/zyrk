@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runDedupeCommand } from "../commands/dedupe.ts";
 import {
   runDependencyCommand,
   type DependencyCommand,
@@ -10,6 +11,7 @@ import {
 import { runDeployCommand } from "../commands/deploy.ts";
 import { runMaintenanceCommand } from "../commands/maintenance.ts";
 import { runNextCommand } from "../commands/next.ts";
+import { runOutdatedCommand } from "../commands/outdated.ts";
 import { runPatchCommand } from "../commands/patch.ts";
 import { runProjectCommand } from "../commands/project.ts";
 import {
@@ -777,6 +779,85 @@ export async function handleWorkspaces(
     return emit(ok(`${lines.join("\n")}\n`, parsed));
   } catch (error) {
     return emit(fail(toZyrkError(error, "zyrk workspaces failed."), parsed));
+  }
+}
+
+export async function handleOutdated(
+  parsed: ParsedArgs,
+  options: RunCliOptions,
+  version: string,
+  emit: EmitFn,
+): Promise<number> {
+  try {
+    const cwd = options.cwd ?? process.cwd();
+    const registry =
+      options.tools === undefined
+        ? await installRegistry({ cwd, env: options.env, version })
+        : (await options.tools()).registry;
+    return await runOutdatedCommand({
+      cwd,
+      args: parsed.commandArgs,
+      registry,
+      json: parsed.json,
+      stdout: options.stdout,
+    });
+  } catch (error) {
+    return emit(fail(toZyrkError(error, "zyrk outdated failed."), parsed));
+  }
+}
+
+export async function handleDedupe(
+  parsed: ParsedArgs,
+  options: RunCliOptions,
+  version: string,
+  emit: EmitFn,
+): Promise<number> {
+  const progress = createInstallProgress(options.stderr, parsed.json, {
+    color: options.env.NO_COLOR === undefined && options.env.TERM !== "dumb",
+  });
+  try {
+    const cwd = options.cwd ?? process.cwd();
+    const tools =
+      options.tools === undefined
+        ? await defaultTools(options.env, version, cwd)
+        : await options.tools();
+    const result = await runDedupeCommand({
+      projectDir: cwd,
+      args: parsed.commandArgs,
+      store: tools.store,
+      registry: tools.registry,
+      env: options.env,
+      onProgress: progress.update,
+    });
+    progress.close(
+      result.check || result.planOnly
+        ? undefined
+        : installCompletion(result.readiness),
+    );
+    if (parsed.json) {
+      return emit({
+        exitCode: result.exitCode,
+        stdout: `${JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, status: "ok", ...result })}\n`,
+        stderr: "",
+      });
+    }
+    const line = result.check
+      ? result.removedDuplicates > 0
+        ? `Dedupe check: ${result.removedDuplicates} duplicate node(s) can be collapsed (${result.beforeNodes} -> ${result.afterNodes}).\n`
+        : `Dedupe check: no collapsible duplicates (${result.beforeNodes} nodes).\n`
+      : result.planOnly
+        ? `Dedupe plan: ${result.beforeNodes} -> ${result.afterNodes} nodes (${result.removedDuplicates} duplicate(s) collapsible).\n`
+        : `Dedupe complete: ${result.beforeNodes} -> ${result.afterNodes} nodes (${result.removedDuplicates} duplicate(s) removed).\n`;
+    return emit({
+      exitCode: result.exitCode,
+      stdout: line,
+      stderr: result.warnings.map((w) => `zyrk: ${w}\n`).join(""),
+    });
+  } catch (error) {
+    progress.close();
+    return emit(fail(toZyrkError(error, "zyrk dedupe failed."), parsed));
+  } finally {
+    progress.close();
   }
 }
 

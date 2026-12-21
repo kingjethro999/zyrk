@@ -36,6 +36,14 @@ const commands = [
     "Update dependencies within declared ranges, or jump to newest with --latest (--plan, -E).",
   ],
   [
+    "zyrk outdated",
+    "Report direct dependencies with newer wanted or latest versions (--workspace, --filter, --recursive, --exit-code, --json).",
+  ],
+  [
+    "zyrk dedupe",
+    "Re-resolve within declared ranges to collapse duplicate versions without editing package.json (--check, --plan).",
+  ],
+  [
     "zyrk import --from npm",
     "Adopt supported npm v2/v3 package-lock.json selections without reselecting versions.",
   ],
@@ -412,6 +420,15 @@ export default function DocsPage() {
                   exists). Use <code>zyrk workspaces list</code> (or{" "}
                   <code>--json</code>) to inspect discovered packages and local
                   edges.
+                </li>
+                <li>
+                  Centralize versions across monorepo packages with root{" "}
+                  <code>catalog</code> and named <code>catalogs</code> in{" "}
+                  <code>package.json</code>, referenced as{" "}
+                  <code>&quot;catalog:&quot;</code> or{" "}
+                  <code>&quot;catalog:&lt;name&gt;&quot;</code>. Catalog changes
+                  update the workspace manifest fingerprint so{" "}
+                  <code>--frozen-lockfile</code> rejects drift.
                 </li>
                 <li>
                   Root <code>overrides</code> support exact specifications,

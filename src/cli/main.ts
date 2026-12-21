@@ -10,10 +10,12 @@ import { ZyrkError, toZyrkError } from "../errors.ts";
 import { suggestCommand } from "./completion.ts";
 import {
   handleCompletion,
+  handleDedupe,
   handleDependency,
   handleInstall,
   handleMaintenanceLike,
   handleNext,
+  handleOutdated,
   handleProject,
   handleRevokeApprovals,
   handleSelfUpdate,
@@ -291,6 +293,10 @@ export async function runCli(options: RunCliOptions): Promise<number> {
       parsed.command === "doctor")
   )
     return handleProject(parsed.command, parsed, options, emit);
+  if (!parsed.help && !parsed.version && parsed.command === "outdated")
+    return handleOutdated(parsed, options, version, emit);
+  if (!parsed.help && !parsed.version && parsed.command === "dedupe")
+    return handleDedupe(parsed, options, version, emit);
   if (!parsed.help && !parsed.version && parsed.command === "workspaces")
     return handleWorkspaces(parsed, options, emit);
   if (

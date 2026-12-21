@@ -10,6 +10,8 @@ export const NATIVE_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ["add", "Add dependencies transactionally."],
   ["remove", "Remove direct dependencies and refresh the closure."],
   ["update", "Update within allowed ranges."],
+  ["outdated", "Report outdated direct dependencies."],
+  ["dedupe", "Collapse duplicate versions within declared ranges."],
   ["run", "Run a project script with local binary paths."],
   ["exec", "Run an installed executable (never fetches)."],
   ["dlx", "Explicitly fetch and run a temporary tool environment."],
@@ -46,6 +48,8 @@ export const IMPLEMENTED_COMMANDS = new Set([
   "add",
   "remove",
   "update",
+  "outdated",
+  "dedupe",
   "import",
   "run",
   "exec",
@@ -162,6 +166,31 @@ Options:
 
 Example: zyrk update typescript
        zyrk update --plan`,
+  outdated: `Usage: zyrk outdated [--workspace <name-or-path> | --filter <pattern> | --recursive] [--exit-code] [--json]
+
+Report direct dependencies that have newer wanted or latest versions available.
+
+Options:
+  --exit-code        Exit with code 1 when outdated dependencies are found
+  --json             Emit machine-readable JSON output
+
+Examples:
+  zyrk outdated
+  zyrk outdated --filter "@ws/*" --exit-code`,
+  dedupe: `Usage: zyrk dedupe [--check] [--plan] [--ignore-scripts] [--lockfile-only] [--offline]
+
+Re-resolve dependencies within declared ranges to collapse duplicate versions without editing package.json.
+
+Options:
+  --check            Exit with code 1 if duplicates can be collapsed (no writes)
+  --plan             Preview node counts without writing files
+  --ignore-scripts   Skip dependency lifecycle scripts
+  --lockfile-only    Update the lock without linking dependencies
+  --offline          Use verified local sources only
+
+Examples:
+  zyrk dedupe --check
+  zyrk dedupe`,
   import: `Usage: zyrk import --from npm [--ignore-scripts] [--lockfile-only]
 
 Import supported selections from package-lock.json and install the graph.
