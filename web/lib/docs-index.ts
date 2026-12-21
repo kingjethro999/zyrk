@@ -11,6 +11,11 @@ export const docsIndex: readonly DocsEntry[] = [
     text: "Shared store verified source integrity immutable realizations dependency peer context node_modules portable lockfile transaction",
   },
   {
+    id: "comparison",
+    title: "Manager comparison",
+    text: "pnpm bun yarn berry compare storage linking speed benchmark warm install verification lockfile scripts workspaces",
+  },
+  {
     id: "commands",
     title: "Command reference",
     text: "install i fetch add remove update import run exec dev dlx create next turbopack list why doctor approve-builds rebuild audit patch patch-commit repair store gc pin unpin projects forget deploy docker self-update completion --plan --revoke --latest --workspace --recursive publish pack",

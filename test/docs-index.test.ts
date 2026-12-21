@@ -29,6 +29,9 @@ it("searches commands, errors and trust vocabulary without interpreting markup",
   expect(searchDocs("completion").map((entry) => entry.id)).toContain(
     "commands",
   );
+  expect(searchDocs("pnpm bun yarn").map((entry) => entry.id)).toEqual([
+    "comparison",
+  ]);
   expect(searchDocs("overrides").map((entry) => entry.id)).toEqual([
     "workspaces-overrides",
   ]);

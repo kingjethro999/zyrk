@@ -4,6 +4,7 @@ import Link from "next/link";
 import { DocsNavigator, SectionNavigation } from "./docs-navigator";
 import { DocsCodeBlock } from "./code-block";
 import { BrandMark, SiteHeader } from "../site-header";
+import { managerComparison } from "../../lib/comparison";
 
 const repository = "https://github.com/kingjethro999/zyrk";
 
@@ -234,9 +235,11 @@ export default function DocsPage() {
                 for project dependencies:
               </p>
               <p>
-                Linux is the initial native install target. macOS remains
-                evidence-gated; Windows native project installation is
-                unavailable. Review compatibility before adopting.
+                Linux is the initial native install target. macOS runs on
+                Node.js 24+ and passes CI while its native release checklist
+                completes; Windows native shared-store installation waits on
+                NTFS account-isolating ACL verification. Review compatibility
+                before adopting.
               </p>
               <DocsCodeBlock
                 code={
@@ -304,8 +307,47 @@ export default function DocsPage() {
               <SectionNavigation id="how-it-works" />
             </section>
 
+            <section id="comparison" className="docs-section">
+              <p className="docs-kicker">03 · COMPARISON</p>
+              <h2>Zyrk compared to pnpm, Yarn, and Bun.</h2>
+              <p>
+                Shared content storage already exists in tools like pnpm and
+                Yarn. Zyrk focuses on verified per-user reuse, ordinary{" "}
+                <code>node_modules</code> links, and portable npm-compatible
+                locks—while staying honest about where mature or native-code
+                managers are faster today.
+              </p>
+              <div className="comparison-wrap">
+                <table className="comparison-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Dimension</th>
+                      <th scope="col" className="is-zyrk">
+                        zyrk
+                      </th>
+                      <th scope="col">pnpm</th>
+                      <th scope="col">Yarn Berry</th>
+                      <th scope="col">Bun</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {managerComparison.map((row) => (
+                      <tr key={row.aspect}>
+                        <th scope="row">{row.aspect}</th>
+                        <td className="is-zyrk">{row.zyrk}</td>
+                        <td>{row.pnpm}</td>
+                        <td>{row.yarn}</td>
+                        <td>{row.bun}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <SectionNavigation id="comparison" />
+            </section>
+
             <section id="commands" className="docs-section">
-              <p className="docs-kicker">03 · COMMANDS</p>
+              <p className="docs-kicker">04 · COMMANDS</p>
               <h2>Common project workflows</h2>
               <div className="docs-command-list">
                 {commands.map(([command, description]) => (
@@ -332,7 +374,7 @@ export default function DocsPage() {
             </section>
 
             <section id="workspaces-overrides" className="docs-section">
-              <p className="docs-kicker">04 · WORKSPACES &amp; OVERRIDES</p>
+              <p className="docs-kicker">05 · WORKSPACES &amp; OVERRIDES</p>
               <h2>Manage multi-package repos and pinned overrides.</h2>
               <p>
                 Standard <code>package.json</code> workspaces use one root lock
@@ -371,7 +413,7 @@ export default function DocsPage() {
             </section>
 
             <section id="compatibility" className="docs-section">
-              <p className="docs-kicker">05 · COMPATIBILITY</p>
+              <p className="docs-kicker">06 · COMPATIBILITY</p>
               <h2>Check the tested boundary before adopting.</h2>
               <p>
                 CI results, framework fixtures, and native store behavior are
@@ -401,7 +443,7 @@ export default function DocsPage() {
             </section>
 
             <section id="script-trust" className="docs-section">
-              <p className="docs-kicker">06 · LIFECYCLE SCRIPTS</p>
+              <p className="docs-kicker">07 · LIFECYCLE SCRIPTS</p>
               <h2>Review builds before they run.</h2>
               <p>
                 Interactive install lets you select exact package build
@@ -453,7 +495,7 @@ export default function DocsPage() {
 
             <section id="patching-deploy" className="docs-section">
               <p className="docs-kicker">
-                07 · PATCHING, RECOVERY &amp; DEPLOY
+                08 · PATCHING, RECOVERY &amp; DEPLOY
               </p>
               <h2>Patch privately, recover safely, export cleanly.</h2>
               <p>
@@ -492,7 +534,7 @@ export default function DocsPage() {
             </section>
 
             <section id="troubleshooting" className="docs-section">
-              <p className="docs-kicker">08 · TROUBLESHOOTING</p>
+              <p className="docs-kicker">09 · TROUBLESHOOTING</p>
               <h2>Start with the state Zyrk reports.</h2>
               <dl className="docs-troubleshooting">
                 <div>
@@ -594,7 +636,7 @@ export default function DocsPage() {
             </section>
 
             <section id="sources" className="docs-section docs-sources">
-              <p className="docs-kicker">09 · SOURCES</p>
+              <p className="docs-kicker">10 · SOURCES</p>
               <h2>Read the detailed contract.</h2>
               <p>
                 This site’s quick guide is maintained with the CLI source. The

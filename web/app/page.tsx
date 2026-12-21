@@ -3,6 +3,7 @@ import Link from "next/link";
 import { CopyCommand } from "./copy-command";
 import { PlatformGuide } from "./platform-guide";
 import { BrandMark, SiteHeader } from "./site-header";
+import { managerComparison } from "../lib/comparison";
 
 const repo = "https://github.com/kingjethro999/zyrk";
 const bootstrap =
@@ -276,9 +277,10 @@ export default function Home() {
                 24+
               </div>
               <p className="platform-gate">
-                <strong>Before project install:</strong> Linux is the initial
-                native target. macOS remains evidence-gated, and Windows native
-                shared-store installs are unavailable.
+                <strong>Platform status:</strong> The CLI runs anywhere Node.js
+                24+ is installed. Linux is the initial native store target,
+                macOS passes CI while its native checklist completes, and
+                Windows native installs wait on NTFS ACL isolation.
               </p>
               <CopyCommand command={bootstrap} />
               <p>
@@ -341,6 +343,57 @@ export default function Home() {
               <p className="card-body">{feature.body}</p>
             </article>
           ))}
+        </div>
+      </section>
+
+      <section className="comparison-section" id="comparison">
+        <div className="comparison-inner page-section">
+          <div className="comparison-heading">
+            <p className="eyebrow">How Zyrk compares</p>
+            <h2>
+              Built alongside pnpm, Yarn, and Bun.
+              <br />
+              <em>Trade-offs in the open.</em>
+            </h2>
+            <p>
+              Shared content storage is not a new idea. Each manager makes a
+              different bet between speed, compatibility, verification, and
+              runtime layout.
+            </p>
+          </div>
+          <div className="comparison-wrap">
+            <table className="comparison-table">
+              <thead>
+                <tr>
+                  <th scope="col">Dimension</th>
+                  <th scope="col" className="is-zyrk">
+                    zyrk
+                  </th>
+                  <th scope="col">pnpm</th>
+                  <th scope="col">Yarn Berry</th>
+                  <th scope="col">Bun</th>
+                </tr>
+              </thead>
+              <tbody>
+                {managerComparison.map((row) => (
+                  <tr key={row.aspect}>
+                    <th scope="row">{row.aspect}</th>
+                    <td className="is-zyrk">{row.zyrk}</td>
+                    <td>{row.pnpm}</td>
+                    <td>{row.yarn}</td>
+                    <td>{row.bun}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="comparison-note">
+            Warm install figure was measured on this host against{" "}
+            <code>web/</code> (356 packages, 21,980 files / 424 MiB, all reused)
+            before and after removing O(N²) context hashing and moving SHA-512
+            verification to worker threads. Press <code>?</code> anywhere on the
+            site for keyboard shortcuts.
+          </p>
         </div>
       </section>
 

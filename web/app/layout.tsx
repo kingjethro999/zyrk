@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { KeyboardNav } from "./keyboard-nav";
 
 export const metadata: Metadata = {
   title: "Zyrk — A verified shared store for Node packages",
@@ -10,7 +11,10 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        {children}
+        <KeyboardNav />
+      </body>
     </html>
   );
 }

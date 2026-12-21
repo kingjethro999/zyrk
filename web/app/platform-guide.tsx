@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { bootstrapCommand, platformGuidance } from "../lib/platform-guidance";
+import { platformGuidance } from "../lib/platform-guidance";
 
 const statusLabel = {
   "initial-target": "INITIAL TARGET",
@@ -17,15 +17,15 @@ export function PlatformGuide() {
       <div className="platform-heading">
         <p className="eyebrow">Choose with the platform boundary visible</p>
         <h2 id="platform-heading">
-          Bootstrap broadly.
+          Runs on Node.js 24+.
           <br />
-          <em>Adopt only where verified.</em>
+          <em>Honest about native store status.</em>
         </h2>
         <p>
-          Zyrk requires Node.js 24 or newer. The installer downloads the latest
-          GitHub release once (with PowerShell and legacy npm <code>0.8.9</code>{" "}
-          options); Zyrk installs project dependencies only on platforms whose
-          native store contract is ready.
+          The Zyrk CLI is pure JavaScript and runs anywhere Node.js 24 or newer
+          is installed (with shell, PowerShell, and legacy npm{" "}
+          <code>0.8.9</code> bootstrap options). Shared-store installation
+          tracks native filesystem verification separately per OS.
         </p>
       </div>
       <div className="platform-grid">
@@ -43,7 +43,7 @@ export function PlatformGuide() {
               <div>
                 <dt>CLI bootstrap</dt>
                 <dd>
-                  <code>{bootstrapCommand}</code>
+                  <code>{platform.bootstrapCommand}</code>
                 </dd>
               </div>
               <div>
@@ -52,7 +52,7 @@ export function PlatformGuide() {
                   {platform.projectCommand ? (
                     <code>{platform.projectCommand}</code>
                   ) : (
-                    <span>Do not adopt yet</span>
+                    <span>Blocked on NTFS ACL isolation</span>
                   )}
                 </dd>
               </div>
