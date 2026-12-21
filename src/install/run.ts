@@ -43,6 +43,7 @@ import { Store } from "../store/layout.ts";
 import { Transaction } from "../store/txn.ts";
 import {
   readSourceManifest,
+  readSourceManifestsBatch,
   sourceManifestPath,
   type SourceManifestDoc,
 } from "../store/manifests.ts";
@@ -863,12 +864,18 @@ export async function installProject(
         `Verified source for ${node.name}@${node.version} is missing from the store.`,
       );
     }
-    await runPool(cachedNodes, 16, async (node) => {
-      operation.operation.checkpoint();
-      const doc = await readSourceManifest(options.store, node.sourceId);
-      manifestCache.set(node.sourceId, doc);
-      progress.verified(node, "reused");
-    });
+    if (cachedNodes.length > 0) {
+      const cachedById = new Map(cachedNodes.map((n) => [n.sourceId, n]));
+      await readSourceManifestsBatch(
+        options.store,
+        cachedNodes.map((n) => n.sourceId),
+        (sourceId, doc) => {
+          operation.operation.checkpoint();
+          manifestCache.set(sourceId, doc);
+          progress.verified(cachedById.get(sourceId)!, "reused");
+        },
+      );
+    }
     await runPool(missingNodes, 8, async (node) => {
       operation.operation.checkpoint();
       const tarball = path.join(txn!.dir, `${node.sourceId}.tgz`);

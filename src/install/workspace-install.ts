@@ -45,6 +45,7 @@ import { extractTarball } from "../extract/tarball.ts";
 import { commitExtractedSource } from "../store/source.ts";
 import {
   readSourceManifest,
+  readSourceManifestsBatch,
   sourceManifestPath,
   type SourceManifestDoc,
 } from "../store/manifests.ts";
@@ -489,13 +490,20 @@ export async function installWorkspaceProject(
         },
       );
     }
-    await runPool(cachedNodes, 16, async (node) => {
-      operation.operation.checkpoint();
-      const doc = await readSourceManifest(options.store, node.sourceId);
-      assertSupportedSourcePayload(node, doc);
-      manifestCache.set(node.sourceId, doc);
-      progress.verified(node, "reused");
-    });
+    if (cachedNodes.length > 0) {
+      const cachedById = new Map(cachedNodes.map((n) => [n.sourceId, n]));
+      await readSourceManifestsBatch(
+        options.store,
+        cachedNodes.map((n) => n.sourceId),
+        (sourceId, doc) => {
+          operation.operation.checkpoint();
+          const node = cachedById.get(sourceId)!;
+          assertSupportedSourcePayload(node, doc);
+          manifestCache.set(sourceId, doc);
+          progress.verified(node, "reused");
+        },
+      );
+    }
     await runPool(missingNodes, 8, async (node) => {
       operation.operation.checkpoint();
       const downloadProgress = progress.downloading(node);

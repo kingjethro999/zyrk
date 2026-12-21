@@ -207,16 +207,16 @@ export function validateLockDoc(doc: unknown, label: string): NpmLockDoc {
         string,
         Record<string, unknown>
       >;
+      const nodeIdentities = new Set<string>();
+      for (const node of graph.nodes) {
+        nodeIdentities.add(
+          `${node.name}\0${node.version}\0${node.integrity}\0${node.tarballUrl}`,
+        );
+      }
       for (const [location, entry] of Object.entries(packages)) {
         if (location === "") continue;
-        const matched = graph.nodes.some(
-          (node) =>
-            node.name === entry["name"] &&
-            node.version === entry["version"] &&
-            node.integrity === entry["integrity"] &&
-            node.tarballUrl === entry["resolved"],
-        );
-        if (!matched) {
+        const identityKey = `${String(entry["name"])}\0${String(entry["version"])}\0${String(entry["integrity"])}\0${String(entry["resolved"])}`;
+        if (!nodeIdentities.has(identityKey)) {
           throw new ZyrkError(
             "ZYRK_LOCK_MISMATCH",
             `lockfile ${label} packages entry ${location} disagrees with zyrk graph`,

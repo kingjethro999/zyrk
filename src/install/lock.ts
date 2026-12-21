@@ -222,11 +222,12 @@ export function lockedGraph(doc: NpmLockDoc): FinalizedGraph {
       peerBindings: peers,
     });
   }
+  const nodeKeys = new Set<string>(nodes.map((node) => node.key));
   const roots = Object.entries(ext.roots["."]).map(([name, target]) => {
     if (
       !packageName(name) ||
       typeof target !== "string" ||
-      !nodes.some((node) => node.key === target)
+      !nodeKeys.has(target)
     )
       throw lockMismatch("invalid importer root");
     return { name, target: target as string };
@@ -249,68 +250,81 @@ function githubFundingUrl(value: string): boolean {
   );
 }
 
+const ALLOWED_CREDENTIAL_PARENTS = new Set([
+  "packages",
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+  "peerDependenciesMeta",
+  "nodes",
+  "edges",
+  "edgeKinds",
+  "peers",
+  "bin",
+  "roots",
+  ".",
+]);
+
 /** Preserved metadata is subject to the same portability boundary as new data. */
 export function assertPortableLockMetadata(value: unknown, field = ""): void {
+  const validUrls = new Set<string>();
   visitPortableLockMetadata(
     value,
     field,
     field === "funding" ? "funding" : undefined,
+    validUrls,
   );
 }
 function visitPortableLockMetadata(
   value: unknown,
   field: string,
   funding: "funding" | "entry" | "url" | undefined,
+  validUrls: Set<string>,
 ): void {
   if (typeof value === "string") {
-    if (
-      /^(?:https?:|file:|git\+|ssh:)/i.test(value) &&
-      !cleanUrl(value) &&
-      !(funding && githubFundingUrl(value))
-    )
-      throw lockMismatch("portable metadata contains an unsafe URL");
+    if (/^(?:https?:|file:|git\+|ssh:)/i.test(value)) {
+      if (
+        !validUrls.has(value) &&
+        !cleanUrl(value) &&
+        !(funding && githubFundingUrl(value))
+      ) {
+        throw lockMismatch("portable metadata contains an unsafe URL");
+      }
+      validUrls.add(value);
+    }
     if (value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value))
       throw lockMismatch("portable metadata contains a local path");
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value)
+    for (let i = 0; i < value.length; i += 1)
       visitPortableLockMetadata(
-        item,
+        value[i],
         field,
         funding === "funding" ? "entry" : undefined,
+        validUrls,
       );
     return;
   }
-  if (value && typeof value === "object")
-    for (const [key, item] of Object.entries(value)) {
-      if (
-        /auth|password|token|secret|credential/i.test(key) &&
-        ![
-          "packages",
-          "dependencies",
-          "devDependencies",
-          "optionalDependencies",
-          "peerDependencies",
-          "peerDependenciesMeta",
-          "nodes",
-          "edges",
-          "edgeKinds",
-          "peers",
-          "bin",
-          "roots",
-          ".",
-        ].includes(field)
-      )
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record);
+    const parentAllowed = ALLOWED_CREDENTIAL_PARENTS.has(field);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (/auth|password|token|secret|credential/i.test(key) && !parentAllowed)
         throw lockMismatch("portable metadata contains a credential field");
       visitPortableLockMetadata(
-        item,
+        record[key],
         key,
         key === "funding"
           ? "funding"
           : (funding === "funding" || funding === "entry") && key === "url"
             ? "url"
             : undefined,
+        validUrls,
       );
     }
+  }
 }
