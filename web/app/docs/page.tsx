@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { DocsNavigator, SectionNavigation } from "./docs-navigator";
 import { DocsCodeBlock } from "./code-block";
@@ -34,11 +35,23 @@ const commands = [
     "zyrk approve-builds",
     "Inspect lifecycle build candidates and their exact sources.",
   ],
+  [
+    "zyrk next --turbopack",
+    "Opt a supported Next.js project into external-store Turbopack roots.",
+  ],
+  [
+    "zyrk self-update",
+    "Update the zyrk CLI itself from the latest verified GitHub release.",
+  ],
   ["zyrk store gc --dry-run", "Preview eligible cleanup before applying it."],
   ["zyrk --help", "Show the command list and global options."],
 ];
 
-const compatibility = [
+const compatibility: ReadonlyArray<{
+  area: string;
+  status: string;
+  notes: ReactNode;
+}> = [
   {
     area: "Node.js",
     status: "Node.js 24 or newer is required.",
@@ -67,8 +80,13 @@ const compatibility = [
   {
     area: "Next.js",
     status: "Pinned Linux x64 evidence for Next.js 16.4.2.",
-    notes:
-      "Webpack is verified; Turbopack requires the explicit `zyrk next --turbopack` adapter. This does not cover every Next version or platform.",
+    notes: (
+      <>
+        Webpack is verified; Turbopack requires the explicit{" "}
+        <code>zyrk next --turbopack</code> adapter. This does not cover every
+        Next version or platform.
+      </>
+    ),
   },
   {
     area: "Native exports",
@@ -97,7 +115,7 @@ function Brand() {
 
 function SourceLink({ href, children }: { href: string; children: string }) {
   return (
-    <a href={href} target="_blank" rel="noreferrer">
+    <a href={href} target="_blank" rel="noopener noreferrer">
       {children} <span aria-hidden="true">↗</span>
     </a>
   );
@@ -113,7 +131,11 @@ export default function DocsPage() {
         <Brand />
         <nav aria-label="Documentation header">
           <Link href="/">Overview</Link>
-          <a href={`${repository}#readme`} target="_blank" rel="noreferrer">
+          <a
+            href={`${repository}#readme`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             GitHub README ↗
           </a>
         </nav>
@@ -152,8 +174,8 @@ export default function DocsPage() {
               <p className="docs-kicker">01 · FIRST INSTALL</p>
               <h2>Install the CLI, then install the project.</h2>
               <p>
-                Use npm once to install the Zyrk executable. Use Zyrk for
-                project dependencies:
+                Install the Zyrk executable from GitHub releases, then use Zyrk
+                for project dependencies:
               </p>
               <p>
                 Linux is the initial native install target. macOS remains
@@ -162,9 +184,19 @@ export default function DocsPage() {
               </p>
               <DocsCodeBlock
                 code={
-                  "npm install --global zyrk@latest\nzyrk --version\nzyrk install"
+                  "curl -fsSL https://raw.githubusercontent.com/kingjethro999/zyrk/main/install.sh | sh\nzyrk --version\nzyrk install"
                 }
               />
+              <p>
+                On Windows PowerShell, use{" "}
+                <code>
+                  irm
+                  https://raw.githubusercontent.com/kingjethro999/zyrk/main/install.ps1
+                  | iex
+                </code>
+                . The npm registry carries legacy <code>zyrk@0.8.9</code> only (
+                <code>npm install --global zyrk@0.8.9</code>).
+              </p>
               <p>
                 Run project commands from the directory whose{" "}
                 <code>package.json</code> declares the script. For a script in{" "}

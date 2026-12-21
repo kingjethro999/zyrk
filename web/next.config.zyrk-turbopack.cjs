@@ -2,18 +2,35 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const canonical = (value) =>
-  JSON.stringify(
-    value && typeof value === "object"
-      ? Array.isArray(value)
-        ? value.map((v) => JSON.parse(canonical(v)))
-        : Object.fromEntries(
-            Object.keys(value)
-              .sort()
-              .map((k) => [k, JSON.parse(canonical(value[k]))]),
-          )
-      : value,
-  );
+const canonical = (value) => {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value
+      .map((item) =>
+        item === undefined ||
+        typeof item === "function" ||
+        typeof item === "symbol"
+          ? "null"
+          : canonical(item),
+      )
+      .join(",")}]`;
+  }
+  const parts = [];
+  for (const key of Object.keys(value).sort()) {
+    const entry = value[key];
+    if (
+      entry === undefined ||
+      typeof entry === "function" ||
+      typeof entry === "symbol"
+    ) {
+      continue;
+    }
+    parts.push(`${JSON.stringify(key)}:${canonical(entry)}`);
+  }
+  return `{${parts.join(",")}}`;
+};
 const inside = (root, file) => {
   const relative = path.relative(root, file);
   return (

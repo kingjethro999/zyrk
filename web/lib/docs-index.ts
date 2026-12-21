@@ -3,7 +3,7 @@ export const docsIndex: readonly DocsEntry[] = [
   {
     id: "getting-started",
     title: "Getting started",
-    text: "Node.js 24 npm bootstrap install package.json project scripts dev frozen offline prerequisites",
+    text: "Node.js 24 install.sh install.ps1 GitHub release legacy npm 0.8.9 bootstrap install package.json project scripts dev frozen offline prerequisites",
   },
   {
     id: "how-it-works",
@@ -13,7 +13,7 @@ export const docsIndex: readonly DocsEntry[] = [
   {
     id: "commands",
     title: "Command reference",
-    text: "install add remove update run exec dev dlx create approve-builds completion doctor repair store gc projects import deploy docker audit patch why list",
+    text: "install add remove update run exec dev dlx create approve-builds completion doctor repair store gc projects import deploy docker audit patch why list next self-update",
   },
   {
     id: "compatibility",

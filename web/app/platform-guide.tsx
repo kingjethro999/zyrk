@@ -22,9 +22,10 @@ export function PlatformGuide() {
           <em>Adopt only where verified.</em>
         </h2>
         <p>
-          Zyrk requires Node.js 24 or newer. npm installs the CLI once; Zyrk
-          installs project dependencies only on platforms whose native store
-          contract is ready.
+          Zyrk requires Node.js 24 or newer. The installer downloads the latest
+          GitHub release once (with PowerShell and legacy npm <code>0.8.9</code>{" "}
+          options); Zyrk installs project dependencies only on platforms whose
+          native store contract is ready.
         </p>
       </div>
       <div className="platform-grid">

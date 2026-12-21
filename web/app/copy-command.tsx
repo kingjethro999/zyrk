@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { copyTextToClipboard } from "../lib/clipboard";
 
 type CopyCommandProps = {
@@ -11,8 +11,21 @@ export function CopyCommand({ command }: CopyCommandProps) {
   const [status, setStatus] = useState<
     "idle" | "copying" | "copied" | "failed"
   >("idle");
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
 
   async function handleCopy() {
+    if (resetTimerRef.current !== null) {
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
     setStatus("copying");
     const copied = await copyTextToClipboard(command, async (text) => {
       if (!navigator.clipboard?.writeText) {
@@ -21,6 +34,10 @@ export function CopyCommand({ command }: CopyCommandProps) {
       await navigator.clipboard.writeText(text);
     });
     setStatus(copied ? "copied" : "failed");
+    resetTimerRef.current = setTimeout(() => {
+      resetTimerRef.current = null;
+      setStatus("idle");
+    }, 2500);
   }
 
   const message =

@@ -1,4 +1,10 @@
-export const bootstrapCommand = "npm install --global zyrk";
+export const bootstrapCommand =
+  "curl -fsSL https://raw.githubusercontent.com/kingjethro999/zyrk/main/install.sh | sh";
+
+export const windowsBootstrapCommand =
+  "irm https://raw.githubusercontent.com/kingjethro999/zyrk/main/install.ps1 | iex";
+
+export const legacyNpmCommand = "npm install --global zyrk@0.8.9";
 
 export type PlatformGuidance = {
   id: "linux" | "macos" | "windows";
@@ -15,7 +21,7 @@ export const platformGuidance: readonly PlatformGuidance[] = [
     name: "Linux",
     status: "initial-target",
     summary:
-      "The initial native shared-store target. Bootstrap with npm, then install project dependencies with Zyrk.",
+      "The initial native shared-store target. Bootstrap from GitHub releases, then install project dependencies with Zyrk.",
     projectCommand: "zyrk install",
     evidence:
       "Ubuntu runs the repository check gate; support remains pre-release.",

@@ -1554,6 +1554,22 @@ h2 {
   .site-footer {
     background: #15120f;
   }
+  .docs-callout-warning {
+    border-color: #6b5235;
+    border-left-color: #ca9b57;
+    background: #2f251b;
+  }
+  .docs-toc input {
+    color: var(--ink);
+    background: var(--surface);
+    border-color: var(--line);
+  }
+  .docs-toc button,
+  .docs-code-block button {
+    color: #b8e2d8;
+    background: var(--teal-wash);
+    border-color: var(--line);
+  }
 }
 
 @media (max-width: 980px) {

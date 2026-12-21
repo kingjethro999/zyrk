@@ -4,7 +4,8 @@ import { CopyCommand } from "./copy-command";
 import { PlatformGuide } from "./platform-guide";
 
 const repo = "https://github.com/kingjethro999/zyrk";
-const bootstrap = "npm install --global zyrk";
+const bootstrap =
+  "curl -fsSL https://raw.githubusercontent.com/kingjethro999/zyrk/main/install.sh | sh";
 
 function BrandMark() {
   return (
@@ -310,8 +311,9 @@ export default function Home() {
               </p>
               <CopyCommand command={bootstrap} />
               <p>
-                Use <code>zyrk install</code> to install your project
-                dependencies.
+                On Windows PowerShell use <code>install.ps1</code>. npm carries
+                legacy <code>zyrk@0.8.9</code> only. Use{" "}
+                <code>zyrk install</code> to install your project dependencies.
               </p>
             </div>
             <p className="pre-release-note">
@@ -603,7 +605,7 @@ export default function Home() {
             </a>
           </div>
           <div className="closing-command">
-            <code>npm install --global zyrk</code>
+            <code>{bootstrap}</code>
             <span>CLI bootstrap</span>
           </div>
         </div>
