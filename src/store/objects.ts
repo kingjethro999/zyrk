@@ -173,6 +173,7 @@ export async function verifyObjectPayload(
     innerDigestHex: string;
     modeClass: ModeClass;
     bytes?: number;
+    readBuffer?: Buffer;
   },
 ): Promise<
   | { ok: true }
@@ -192,7 +193,10 @@ export async function verifyObjectPayload(
   const target = objectPathFor(store, object.objectId);
   let handle;
   try {
-    handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+    handle = await open(
+      target,
+      constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0),
+    );
   } catch (error) {
     if (isErrno(error, "ENOENT")) return { ok: false, reason: "missing" };
     if (isErrno(error, "ELOOP")) return { ok: false, reason: "type-mismatch" };
@@ -205,18 +209,22 @@ export async function verifyObjectPayload(
       return { ok: false, reason: "size-mismatch" };
     }
     const digest = new Digest();
-    const buffer = Buffer.allocUnsafe(1 << 20);
-    let position = 0;
-    for (;;) {
-      const { bytesRead } = await handle.read(
-        buffer,
-        0,
-        buffer.length,
-        position,
-      );
-      if (bytesRead === 0) break;
-      digest.update(buffer.subarray(0, bytesRead));
-      position += bytesRead;
+    if (fileStat.size > 0) {
+      const buffer =
+        object.readBuffer ??
+        Buffer.allocUnsafe(Math.min(Math.max(fileStat.size, 1), 65536));
+      let position = 0;
+      for (;;) {
+        const { bytesRead } = await handle.read(
+          buffer,
+          0,
+          buffer.length,
+          position,
+        );
+        if (bytesRead === 0) break;
+        digest.update(buffer.subarray(0, bytesRead));
+        position += bytesRead;
+      }
     }
     if (digest.hex() !== object.innerDigestHex) {
       return { ok: false, reason: "digest-mismatch" };

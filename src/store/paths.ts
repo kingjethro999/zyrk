@@ -71,10 +71,13 @@ export function validRealizationDirectory(
 export function selectRealizationDirs(
   store: Store,
   graph: GraphDoc,
+  precomputedContexts?: ReadonlyMap<string, string>,
 ): Map<string, string> {
-  const contexts = new Map(
-    graph.nodes.map((node) => [node.key, contextIdFor(graph, node.key)]),
-  );
+  const contexts =
+    precomputedContexts ??
+    new Map(
+      graph.nodes.map((node) => [node.key, contextIdFor(graph, node.key)]),
+    );
   const canonical = (): Map<string, string> =>
     new Map(
       [...contexts].map(([key, id]) => [key, realizationDirFor(store, id)]),

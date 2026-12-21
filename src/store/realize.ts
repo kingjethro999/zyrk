@@ -6,11 +6,12 @@ import {
   rename,
   symlink as fsSymlink,
 } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import * as path from "node:path";
 import { ZyrkError } from "../errors.ts";
 import type { Logger } from "../log.ts";
 import { fsyncDir, mkdirp, pathExists, rmrfNoFollow } from "../util/fsx.ts";
-import { contextIdFor, type GraphDoc, type GraphNode } from "./graph.ts";
+import { computeContextIds, type GraphDoc, type GraphNode } from "./graph.ts";
 import { Store } from "./layout.ts";
 import { readSourceManifest } from "./manifests.ts";
 import { objectPathFor, verifyObjectPayload } from "./objects.ts";
@@ -21,7 +22,11 @@ import {
   validRealizationDirectory,
 } from "./paths.ts";
 import { Transaction } from "./txn.ts";
-import { verifyRealization } from "./verify.ts";
+import {
+  verifyFileTasksBatch,
+  verifyRealization,
+  type FileVerifyTask,
+} from "./verify.ts";
 
 export {
   packageDirIn,
@@ -67,10 +72,7 @@ export async function realizeGraph(options: {
 }): Promise<RealizeResult> {
   const { store, graph } = options;
   const verify = options.verifyPayloads !== false;
-  const byKey = new Map(graph.nodes.map((node) => [node.key, node]));
-  const contextByKey = new Map<string, string>();
-  for (const node of graph.nodes)
-    contextByKey.set(node.key, contextIdFor(graph, node.key));
+  const { byKey, contextByKey } = computeContextIds(graph);
 
   if (
     options.instanceSuffix !== undefined &&
@@ -79,7 +81,7 @@ export async function realizeGraph(options: {
     throw internal("invalid repair instance suffix");
   const directoryByKey =
     options.instanceSuffix === undefined
-      ? selectRealizationDirs(store, graph)
+      ? selectRealizationDirs(store, graph, contextByKey)
       : new Map(
           graph.nodes.map((node) => [
             node.key,
@@ -90,6 +92,19 @@ export async function realizeGraph(options: {
           ]),
         );
 
+  for (const node of graph.nodes) {
+    const contextId = contextByKey.get(node.key);
+    if (contextId === undefined)
+      throw internal(`missing context id for ${node.key}`);
+    const directory = directoryByKey.get(node.key);
+    if (
+      directory === undefined ||
+      !validRealizationDirectory(store, contextId, directory)
+    ) {
+      throw internal("invalid realization instance directory mapping");
+    }
+  }
+
   const result: RealizeResult = {
     realizationDirByKey: new Map(),
     packageDirByKey: new Map(),
@@ -97,59 +112,131 @@ export async function realizeGraph(options: {
     reused: [],
   };
 
+  // Deduplicate work by unique contextId so identical realizations never race
+  // on the same staging path or get verified twice.
+  const uniqueTasks: Array<{
+    node: GraphNode;
+    contextId: string;
+    contextDir: string;
+    packageDir: string;
+  }> = [];
+  const seenContexts = new Set<string>();
+  for (const node of graph.nodes) {
+    const contextId = contextByKey.get(node.key)!;
+    const contextDir = directoryByKey.get(node.key)!;
+    const packageDir = packageDirIn(contextDir, node.name);
+    result.realizationDirByKey.set(node.key, contextDir);
+    result.packageDirByKey.set(node.key, packageDir);
+    if (!seenContexts.has(contextId)) {
+      seenContexts.add(contextId);
+      uniqueTasks.push({ node, contextId, contextDir, packageDir });
+    }
+  }
+
+  const outcomeByContext = new Map<string, "created" | "reused">();
+  const pendingFileTasks: FileVerifyTask[] = [];
   const txn = await Transaction.begin(store, "realize");
   let committed = false;
   try {
-    for (const node of graph.nodes) {
-      const contextId = contextByKey.get(node.key);
-      if (contextId === undefined)
-        throw internal(`missing context id for ${node.key}`);
-      const contextDir = directoryByKey.get(node.key)!;
-      const packageDir = packageDirIn(contextDir, node.name);
-      result.realizationDirByKey.set(node.key, contextDir);
-      result.packageDirByKey.set(node.key, packageDir);
+    const concurrency = Math.min(
+      uniqueTasks.length,
+      Math.min(16, Math.max(4, availableParallelism())),
+    );
+    let nextIndex = 0;
+    let firstError: unknown;
+    let failed = false;
 
-      if (await pathExists(packageDir)) {
-        // S01: existence alone never authorizes reuse. The exact tree is
-        // verified before it backs anything.
-        if (verify) {
-          await verifyRealization({
+    const runWorker = async (): Promise<void> => {
+      const readBuffer = Buffer.allocUnsafe(65536);
+      for (;;) {
+        if (failed) return;
+        const index = nextIndex;
+        if (index >= uniqueTasks.length) return;
+        nextIndex += 1;
+        const task = uniqueTasks[index]!;
+        try {
+          if (await pathExists(task.packageDir)) {
+            // S01: existence alone never authorizes reuse. The exact tree is
+            // verified before it backs anything.
+            if (verify) {
+              await verifyRealization({
+                store,
+                graph,
+                rootKey: task.node.key,
+                contextId: task.contextId,
+                realizationDirs: directoryByKey,
+                byKey,
+                contextByKey,
+                directoriesValidated: true,
+                readBuffer,
+                collectFileTasks: pendingFileTasks,
+              });
+            }
+            outcomeByContext.set(task.contextId, "reused");
+            continue;
+          }
+
+          const stagingContext = path.join(
+            txn.dir,
+            "realizations",
+            task.contextId,
+          );
+          await buildRealization({
             store,
-            graph,
-            rootKey: node.key,
-            contextId,
-            realizationDirs: directoryByKey,
+            node: task.node,
+            byKey,
+            contextByKey,
+            directoryByKey,
+            stagingContext,
+            verify,
+            readBuffer,
           });
+          const published = await publishRealization(
+            task.contextDir,
+            stagingContext,
+          );
+          if (!published) {
+            // A concurrent publisher won the race; their tree is verified
+            // before it is trusted, exactly like any other reuse.
+            await verifyRealization({
+              store,
+              graph,
+              rootKey: task.node.key,
+              contextId: task.contextId,
+              realizationDirs: directoryByKey,
+              byKey,
+              contextByKey,
+              directoriesValidated: true,
+              readBuffer,
+              collectFileTasks: pendingFileTasks,
+            });
+            outcomeByContext.set(task.contextId, "reused");
+            continue;
+          }
+          outcomeByContext.set(task.contextId, "created");
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            firstError = error;
+          }
+          return;
         }
-        result.reused.push(contextId);
-        continue;
       }
+    };
 
-      const stagingContext = path.join(txn.dir, "realizations", contextId);
-      await buildRealization({
-        store,
-        node,
-        byKey,
-        contextByKey,
-        directoryByKey,
-        stagingContext,
-        verify,
-      });
-      const published = await publishRealization(contextDir, stagingContext);
-      if (!published) {
-        // A concurrent publisher won the race; their tree is verified
-        // before it is trusted, exactly like any other reuse.
-        await verifyRealization({
-          store,
-          graph,
-          rootKey: node.key,
-          contextId,
-          realizationDirs: directoryByKey,
-        });
+    await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+    if (failed) throw firstError;
+    if (pendingFileTasks.length > 0) {
+      await verifyFileTasksBatch(pendingFileTasks);
+    }
+
+    for (const node of graph.nodes) {
+      const contextId = contextByKey.get(node.key)!;
+      if (outcomeByContext.get(contextId) === "created") {
+        result.created.push(contextId);
+      } else {
         result.reused.push(contextId);
-        continue;
       }
-      result.created.push(contextId);
     }
 
     await txn.setState("realizations-ready");
@@ -178,8 +265,17 @@ async function buildRealization(options: {
   directoryByKey: ReadonlyMap<string, string>;
   stagingContext: string;
   verify: boolean;
+  readBuffer: Buffer;
 }): Promise<void> {
-  const { store, node, byKey, contextByKey, stagingContext, verify } = options;
+  const {
+    store,
+    node,
+    byKey,
+    contextByKey,
+    stagingContext,
+    verify,
+    readBuffer,
+  } = options;
 
   const manifestDoc = await readSourceManifest(store, node.sourceId);
   const manifest = manifestDoc.manifest;
@@ -216,6 +312,7 @@ async function buildRealization(options: {
             innerDigestHex: entry.innerDigest,
             modeClass: entry.mode,
             bytes: entry.size,
+            readBuffer,
           });
           if (!check.ok) {
             throw new ZyrkError(

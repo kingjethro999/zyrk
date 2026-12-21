@@ -156,8 +156,13 @@ export function graphHash(doc: GraphDoc): string {
  * stable local node numbers; each node descriptor and its reference edges are
  * serialized once; the hash covers the canonical form.
  */
-export function contextIdFor(doc: GraphDoc, rootKey: string): string {
-  const byKey = new Map(doc.nodes.map((node) => [node.key, node]));
+export function contextIdFor(
+  doc: GraphDoc,
+  rootKey: string,
+  precomputedByKey?: ReadonlyMap<string, GraphNode>,
+): string {
+  const byKey =
+    precomputedByKey ?? new Map(doc.nodes.map((node) => [node.key, node]));
   if (!byKey.has(rootKey)) fail(`context root ${rootKey} is not in the graph`);
 
   const numbers = new Map<string, number>();
@@ -171,7 +176,7 @@ export function contextIdFor(doc: GraphDoc, rootKey: string): string {
     order.push(key);
     const node = byKey.get(key);
     if (node === undefined) fail(`edge reaches missing node ${key}`);
-    const sortedEdges = [...node.edges].sort(compareEdges);
+    const sortedEdges = sortedEdgesOf(node.edges);
     for (let i = sortedEdges.length - 1; i >= 0; i -= 1) {
       const target = sortedEdges[i]!.target;
       if (!numbers.has(target)) stack.push(target);
@@ -188,7 +193,7 @@ export function contextIdFor(doc: GraphDoc, rootKey: string): string {
       node.name,
       node.version,
       node.sourceId,
-      [...node.edges].sort(compareEdges).map((edge) => {
+      sortedEdgesOf(node.edges).map((edge) => {
         const target = numbers.get(edge.target);
         if (target === undefined)
           fail(`edge ${edge.name} of ${key} was not numbered`);
@@ -198,6 +203,30 @@ export function contextIdFor(doc: GraphDoc, rootKey: string): string {
   });
 
   return `ctx1_${sha512Hex(canonicalJson({ v: doc.canonicalizationVersion, nodes: serialized }))}`;
+}
+
+/** Precompute node lookup and deterministic context IDs once for an entire graph. */
+export function computeContextIds(doc: GraphDoc): {
+  byKey: Map<string, GraphNode>;
+  contextByKey: Map<string, string>;
+} {
+  const byKey = new Map(doc.nodes.map((node) => [node.key, node]));
+  const contextByKey = new Map<string, string>();
+  for (const node of doc.nodes) {
+    contextByKey.set(node.key, contextIdFor(doc, node.key, byKey));
+  }
+  return { byKey, contextByKey };
+}
+
+function isSortedEdges(edges: readonly GraphEdge[]): boolean {
+  for (let i = 1; i < edges.length; i += 1) {
+    if (compareEdges(edges[i - 1]!, edges[i]!) > 0) return false;
+  }
+  return true;
+}
+
+function sortedEdgesOf(edges: readonly GraphEdge[]): readonly GraphEdge[] {
+  return isSortedEdges(edges) ? edges : [...edges].sort(compareEdges);
 }
 
 function compareEdges(a: GraphEdge, b: GraphEdge): number {

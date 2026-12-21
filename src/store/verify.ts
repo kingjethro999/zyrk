@@ -29,13 +29,24 @@
  * is a later milestone.
  */
 
-import { constants } from "node:fs";
-import { lstat, open, readdir, readlink } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+} from "node:fs";
+import { lstat, readdir, readlink } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import * as path from "node:path";
+import { Worker } from "node:worker_threads";
 import { ZyrkError } from "../errors.ts";
 import { isErrno } from "../util/fsx.ts";
-import { committedMode, Digest } from "../util/hash.ts";
-import { contextIdFor, type GraphDoc, type GraphNode } from "./graph.ts";
+import { committedMode } from "../util/hash.ts";
+import { computeContextIds, type GraphDoc, type GraphNode } from "./graph.ts";
 import { Store } from "./layout.ts";
 import { readSourceManifest, type ManifestEntry } from "./manifests.ts";
 import {
@@ -44,43 +55,368 @@ import {
   validRealizationDirectory,
 } from "./paths.ts";
 
+export type FileVerifyTask = {
+  full: string;
+  size: number;
+  expectedMode: number;
+  innerDigest: string;
+  nodeKey: string;
+  contextId: string;
+  contextDir: string;
+  entryPath: string;
+};
+
+type FileVerifyFailure = {
+  ok: false;
+  reason:
+    | "missing"
+    | "symlink"
+    | "not-regular"
+    | "size-changed"
+    | "mode-changed"
+    | "content-changed"
+    | "io-error";
+  task: FileVerifyTask;
+  foundSize?: number;
+  message?: string;
+};
+
+type FileVerifyResponse = { ok: true; chunkId: number } | FileVerifyFailure;
+
+const OPEN_VERIFY_FLAGS =
+  constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
+
+function corruptForTask(
+  task: FileVerifyTask,
+  reason: string,
+  detail: Record<string, unknown> = {},
+): ZyrkError {
+  return new ZyrkError(
+    "ZYRK_STORE_CORRUPT",
+    `stored realization failed verification: ${reason}`,
+    {
+      detail: {
+        context: task.contextId,
+        node: task.nodeKey,
+        path: task.contextDir,
+        ...detail,
+      },
+      remedy:
+        "run zyrk repair for the affected project; shared realizations must never be edited or removed in place",
+    },
+  );
+}
+
+function throwForFailure(failure: FileVerifyFailure): never {
+  const { task } = failure;
+  switch (failure.reason) {
+    case "missing":
+      throw corruptForTask(task, "manifest file is missing", {
+        entryPath: task.entryPath,
+      });
+    case "symlink":
+      throw corruptForTask(task, "manifest file is a symlink", {
+        entryPath: task.entryPath,
+      });
+    case "not-regular":
+      throw corruptForTask(task, "manifest file is not a regular file", {
+        entryPath: task.entryPath,
+      });
+    case "size-changed":
+      throw corruptForTask(task, "manifest file size changed", {
+        entryPath: task.entryPath,
+        expected: task.size,
+        found: failure.foundSize,
+      });
+    case "mode-changed":
+      throw corruptForTask(task, "manifest file mode class changed", {
+        entryPath: task.entryPath,
+        expected: task.expectedMode,
+      });
+    case "content-changed":
+      throw corruptForTask(task, "manifest file content changed", {
+        entryPath: task.entryPath,
+      });
+    case "io-error":
+      throw new Error(failure.message ?? "verification I/O failure");
+  }
+}
+
+export function verifyFileTaskSync(
+  task: FileVerifyTask,
+  readBuffer: Buffer,
+): void {
+  let fd: number;
+  try {
+    fd = openSync(task.full, OPEN_VERIFY_FLAGS);
+  } catch (error) {
+    if (isErrno(error, "ELOOP")) {
+      throw corruptForTask(task, "manifest file is a symlink", {
+        entryPath: task.entryPath,
+      });
+    }
+    if (isErrno(error, "ENOENT")) {
+      throw corruptForTask(task, "manifest file is missing", {
+        entryPath: task.entryPath,
+      });
+    }
+    throw error;
+  }
+  try {
+    const fileStat = fstatSync(fd);
+    if (!fileStat.isFile()) {
+      throw corruptForTask(task, "manifest file is not a regular file", {
+        entryPath: task.entryPath,
+      });
+    }
+    if (fileStat.size !== task.size) {
+      throw corruptForTask(task, "manifest file size changed", {
+        entryPath: task.entryPath,
+        expected: task.size,
+        found: fileStat.size,
+      });
+    }
+    if (
+      process.platform !== "win32" &&
+      (fileStat.mode & 0o7777) !== task.expectedMode
+    ) {
+      throw corruptForTask(task, "manifest file mode class changed", {
+        entryPath: task.entryPath,
+        expected: task.expectedMode,
+      });
+    }
+    const hash = createHash("sha512");
+    if (fileStat.size > 0) {
+      let position = 0;
+      for (;;) {
+        const bytesRead = readSync(
+          fd,
+          readBuffer,
+          0,
+          readBuffer.length,
+          position,
+        );
+        if (bytesRead === 0) break;
+        hash.update(readBuffer.subarray(0, bytesRead));
+        position += bytesRead;
+      }
+    }
+    if (hash.digest("hex") !== task.innerDigest) {
+      throw corruptForTask(task, "manifest file content changed", {
+        entryPath: task.entryPath,
+      });
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const VERIFY_WORKER_SCRIPT = `
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { parentPort } from "node:worker_threads";
+
+const FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK || 0);
+const IS_WIN = process.platform === "win32";
+const buf = Buffer.allocUnsafe(65536);
+
+function verifyOne(task) {
+  let fd;
+  try {
+    fd = openSync(task.full, FLAGS);
+  } catch (error) {
+    const code = error && error.code;
+    if (code === "ELOOP") return { ok: false, reason: "symlink", task };
+    if (code === "ENOENT") return { ok: false, reason: "missing", task };
+    return {
+      ok: false,
+      reason: "io-error",
+      task,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { ok: false, reason: "not-regular", task };
+    if (st.size !== task.size) {
+      return { ok: false, reason: "size-changed", task, foundSize: st.size };
+    }
+    if (!IS_WIN && (st.mode & 0o7777) !== task.expectedMode) {
+      return { ok: false, reason: "mode-changed", task };
+    }
+    const hash = createHash("sha512");
+    if (st.size > 0) {
+      let pos = 0;
+      for (;;) {
+        const bytesRead = readSync(fd, buf, 0, buf.length, pos);
+        if (bytesRead === 0) break;
+        hash.update(buf.subarray(0, bytesRead));
+        pos += bytesRead;
+      }
+    }
+    if (hash.digest("hex") !== task.innerDigest) {
+      return { ok: false, reason: "content-changed", task };
+    }
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+parentPort.on("message", (msg) => {
+  const { chunkId, tasks } = msg;
+  for (let i = 0; i < tasks.length; i += 1) {
+    const failure = verifyOne(tasks[i]);
+    if (failure !== null) {
+      parentPort.postMessage(failure);
+      return;
+    }
+  }
+  parentPort.postMessage({ ok: true, chunkId });
+});
+`;
+
+/** Verify collected manifest files in parallel across worker threads. */
+export async function verifyFileTasksBatch(
+  tasks: readonly FileVerifyTask[],
+): Promise<void> {
+  if (tasks.length === 0) return;
+  if (tasks.length < 256) {
+    const readBuffer = Buffer.allocUnsafe(65536);
+    for (let i = 0; i < tasks.length; i += 1) {
+      verifyFileTaskSync(tasks[i]!, readBuffer);
+      if ((i & 127) === 127) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+    return;
+  }
+
+  const chunkSize = 128;
+  const chunks: FileVerifyTask[][] = [];
+  for (let i = 0; i < tasks.length; i += chunkSize) {
+    chunks.push(tasks.slice(i, i + chunkSize));
+  }
+  const workerCount = Math.min(
+    8,
+    Math.max(2, availableParallelism()),
+    chunks.length,
+  );
+  const workers: Worker[] = [];
+  let nextChunk = 0;
+  let completed = 0;
+  let settled = false;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const fail = (error: unknown): void => {
+        if (settled) return;
+        settled = true;
+        reject(error);
+      };
+      const succeed = (): void => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const dispatch = (worker: Worker): void => {
+        if (settled || nextChunk >= chunks.length) return;
+        const chunkId = nextChunk;
+        nextChunk += 1;
+        worker.postMessage({ chunkId, tasks: chunks[chunkId]! });
+      };
+
+      for (let i = 0; i < workerCount; i += 1) {
+        const worker = new Worker(VERIFY_WORKER_SCRIPT, { eval: true });
+        workers.push(worker);
+        worker.on("message", (msg: FileVerifyResponse) => {
+          if (settled) return;
+          if (!msg.ok) {
+            try {
+              throwForFailure(msg);
+            } catch (error) {
+              fail(error);
+            }
+            return;
+          }
+          completed += 1;
+          if (completed === chunks.length) {
+            succeed();
+            return;
+          }
+          dispatch(worker);
+        });
+        worker.on("error", (error) => fail(error));
+        worker.on("exit", (code) => {
+          if (!settled && code !== 0) {
+            fail(new Error(`verification worker exited with code ${code}`));
+          }
+        });
+        dispatch(worker);
+      }
+    });
+  } finally {
+    await Promise.all(workers.map((worker) => worker.terminate()));
+  }
+}
+
 export type VerifyRealizationOptions = {
   store: Store;
   graph: GraphDoc;
   rootKey: string;
   contextId: string;
   realizationDirs?: ReadonlyMap<string, string>;
+  byKey?: ReadonlyMap<string, GraphNode>;
+  contextByKey?: ReadonlyMap<string, string>;
+  /** True only when the caller already validated every realizationDirs entry. */
+  directoriesValidated?: boolean;
+  /** Reusable read buffer owned by the caller/worker to avoid per-file allocs. */
+  readBuffer?: Buffer;
+  /** When supplied, manifest file checks are queued for parallel batch verification. */
+  collectFileTasks?: FileVerifyTask[];
 };
 
 export async function verifyRealization(
   options: VerifyRealizationOptions,
 ): Promise<void> {
   const { store, graph, rootKey, contextId } = options;
-  const node = graph.nodes.find((candidate) => candidate.key === rootKey);
+  let byKey = options.byKey;
+  let contextByKey = options.contextByKey;
+  if (byKey === undefined || contextByKey === undefined) {
+    const computed = computeContextIds(graph);
+    byKey = byKey ?? computed.byKey;
+    contextByKey = contextByKey ?? computed.contextByKey;
+  }
+  const node = byKey.get(rootKey);
   if (node === undefined) throw internal(`unknown context root ${rootKey}`);
-  if (contextIdFor(graph, rootKey) !== contextId) {
+  if (contextByKey.get(rootKey) !== contextId) {
     throw internal(`context mismatch: ${rootKey} is not ${contextId}`);
   }
   const directories =
-    options.realizationDirs ?? selectRealizationDirs(store, graph);
-  for (const candidate of graph.nodes) {
-    const directory = directories.get(candidate.key);
-    if (
-      directory === undefined ||
-      !validRealizationDirectory(
-        store,
-        contextIdFor(graph, candidate.key),
-        directory,
+    options.realizationDirs ??
+    selectRealizationDirs(store, graph, contextByKey);
+  if (options.directoriesValidated !== true) {
+    for (const candidate of graph.nodes) {
+      const directory = directories.get(candidate.key);
+      if (
+        directory === undefined ||
+        !validRealizationDirectory(
+          store,
+          contextByKey.get(candidate.key)!,
+          directory,
+        )
       )
-    )
-      throw internal("invalid realization instance directory mapping");
+        throw internal("invalid realization instance directory mapping");
+    }
   }
   const checker = new RealizationChecker(
     store,
-    graph,
     node,
     contextId,
     directories,
+    byKey,
+    options.readBuffer,
+    options.collectFileTasks,
   );
   await checker.run();
 }
@@ -89,16 +425,19 @@ type SlotMap = Map<string, string>;
 
 class RealizationChecker {
   private readonly store: Store;
-  private readonly graph: GraphDoc;
   private readonly node: GraphNode;
   private readonly contextId: string;
   private readonly contextDir: string;
   private readonly modulesDir: string;
   private readonly packageDir: string;
-  private readonly byKey: Map<string, GraphNode>;
+  private readonly byKey: ReadonlyMap<string, GraphNode>;
   private readonly directories: ReadonlyMap<string, string>;
+  private readonly readBuffer: Buffer;
+  private readonly collectFileTasks: FileVerifyTask[] | undefined;
   /** Absolute nested/sibling link path -> exact expected target text. */
   private readonly expectedLinks: SlotMap = new Map();
+  /** Edge names routed into the package's nested node_modules slot. */
+  private readonly nestedEdges = new Set<string>();
   /** Manifest path (posix, relative) -> entry. */
   private readonly manifestByPath = new Map<string, ManifestEntry>();
   /** Relative posix dirs allowed without a manifest listing (ancestors). */
@@ -106,22 +445,23 @@ class RealizationChecker {
 
   constructor(
     store: Store,
-    graph: GraphDoc,
     node: GraphNode,
     contextId: string,
     directories: ReadonlyMap<string, string>,
+    byKey: ReadonlyMap<string, GraphNode>,
+    readBuffer?: Buffer,
+    collectFileTasks?: FileVerifyTask[],
   ) {
     this.store = store;
-    this.graph = graph;
     this.node = node;
     this.contextId = contextId;
     this.directories = directories;
     this.contextDir = directories.get(node.key)!;
     this.modulesDir = path.join(this.contextDir, "node_modules");
     this.packageDir = packageDirIn(this.contextDir, node.name);
-    this.byKey = new Map(
-      graph.nodes.map((candidate) => [candidate.key, candidate]),
-    );
+    this.byKey = byKey;
+    this.readBuffer = readBuffer ?? Buffer.allocUnsafe(65536);
+    this.collectFileTasks = collectFileTasks;
   }
 
   async run(): Promise<void> {
@@ -227,7 +567,9 @@ class RealizationChecker {
         this.directories.get(edge.target)!,
         dependency.name,
       );
-      const linkPath = siblingNames.has(edge.name)
+      const nested = siblingNames.has(edge.name);
+      if (nested) this.nestedEdges.add(edge.name);
+      const linkPath = nested
         ? path.join(this.packageDir, "node_modules", ...edge.name.split("/"))
         : path.join(this.modulesDir, ...edge.name.split("/"));
       if (this.expectedLinks.has(linkPath))
@@ -244,6 +586,24 @@ class RealizationChecker {
         throw this.corrupt("bundled content collides with a dependency slot", {
           path: entry.path,
         });
+      }
+      if (entry.type === "file") {
+        const task: FileVerifyTask = {
+          full,
+          size: entry.size,
+          expectedMode: committedMode(entry.mode),
+          innerDigest: entry.innerDigest,
+          nodeKey: this.node.key,
+          contextId: this.contextId,
+          contextDir: this.contextDir,
+          entryPath: entry.path,
+        };
+        if (this.collectFileTasks !== undefined) {
+          this.collectFileTasks.push(task);
+        } else {
+          verifyFileTaskSync(task, this.readBuffer);
+        }
+        continue;
       }
       let stat;
       try {
@@ -266,78 +626,6 @@ class RealizationChecker {
             });
           }
           break;
-        case "file": {
-          if (!stat.isFile() || stat.isSymbolicLink()) {
-            throw this.corrupt("manifest file is not a regular file", {
-              path: entry.path,
-            });
-          }
-          let handle;
-          try {
-            handle = await open(
-              full,
-              constants.O_RDONLY | constants.O_NOFOLLOW,
-            );
-          } catch (error) {
-            if (isErrno(error, "ELOOP")) {
-              throw this.corrupt("manifest file is a symlink", {
-                path: entry.path,
-              });
-            }
-            if (isErrno(error, "ENOENT")) {
-              throw this.corrupt("manifest file is missing", {
-                path: entry.path,
-              });
-            }
-            throw error;
-          }
-          try {
-            const fileStat = await handle.stat();
-            if (!fileStat.isFile()) {
-              throw this.corrupt("manifest file is not a regular file", {
-                path: entry.path,
-              });
-            }
-            if (fileStat.size !== entry.size) {
-              throw this.corrupt("manifest file size changed", {
-                path: entry.path,
-                expected: entry.size,
-                found: fileStat.size,
-              });
-            }
-            if (
-              process.platform !== "win32" &&
-              (fileStat.mode & 0o7777) !== committedMode(entry.mode)
-            ) {
-              throw this.corrupt("manifest file mode class changed", {
-                path: entry.path,
-                expected: entry.mode,
-              });
-            }
-            const digest = new Digest();
-            const buffer = Buffer.allocUnsafe(1 << 20);
-            let position = 0;
-            for (;;) {
-              const { bytesRead } = await handle.read(
-                buffer,
-                0,
-                buffer.length,
-                position,
-              );
-              if (bytesRead === 0) break;
-              digest.update(buffer.subarray(0, bytesRead));
-              position += bytesRead;
-            }
-            if (digest.hex() !== entry.innerDigest) {
-              throw this.corrupt("manifest file content changed", {
-                path: entry.path,
-              });
-            }
-          } finally {
-            await handle.close();
-          }
-          break;
-        }
         case "symlink": {
           if (!stat.isSymbolicLink()) {
             throw this.corrupt("manifest symlink is not a link", {
@@ -392,7 +680,7 @@ class RealizationChecker {
         this.allowAncestors(rel);
       }
     }
-    await this.walkPackageDir(this.packageDir, "");
+    this.walkPackageDirSync(this.packageDir, "");
     const top = await this.readDir(this.modulesDir, "node_modules directory");
     const expectedTop = new Set<string>();
     expectedTop.add(this.node.name.split("/")[0] ?? "");
@@ -422,12 +710,7 @@ class RealizationChecker {
 
   /** True when the edge routes to a nested slot under the package. */
   private isNested(edgeName: string): boolean {
-    const siblingNames = new Set<string>([this.node.name]);
-    for (const edge of this.node.edges) {
-      if (edge.name === edgeName) return siblingNames.has(edge.name);
-      siblingNames.add(edge.name);
-    }
-    throw internal(`unknown edge ${edgeName}`);
+    return this.nestedEdges.has(edgeName);
   }
 
   private async checkScopeDir(scope: string): Promise<void> {
@@ -478,12 +761,69 @@ class RealizationChecker {
     }
   }
 
-  private async walkPackageDir(dir: string, relative: string): Promise<void> {
-    for (const name of await this.readDir(dir, "package directory")) {
+  private walkPackageDirSync(dir: string, relative: string): void {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+    } catch (error) {
+      if (isErrno(error, "ENOENT"))
+        throw this.corrupt("package directory is missing", { dir });
+      throw error;
+    }
+    for (const dirent of entries) {
+      const name = dirent.name;
       const rel = relative === "" ? name : `${relative}/${name}`;
       const full = path.join(dir, name);
-      const stat = await lstat(full);
       if (this.expectedLinks.has(full)) continue;
+      if (dirent.isSymbolicLink()) {
+        if (!this.manifestByPath.has(rel)) {
+          throw this.corrupt("unexpected symlink in package directory", {
+            path: rel,
+          });
+        }
+        continue;
+      }
+      if (dirent.isFile()) {
+        if (!this.manifestByPath.has(rel)) {
+          throw this.corrupt("unexpected file in package directory", {
+            path: rel,
+          });
+        }
+        continue;
+      }
+      if (dirent.isDirectory()) {
+        const entry = this.manifestByPath.get(rel);
+        if (entry !== undefined && entry.type !== "dir") {
+          throw this.corrupt("package entry changed type", { path: rel });
+        }
+        if (entry === undefined && !this.allowedDirs.has(rel)) {
+          throw this.corrupt("unexpected directory in package directory", {
+            path: rel,
+          });
+        }
+        const stat = lstatSync(full);
+        if (process.platform !== "win32" && (stat.mode & 0o7222) !== 0) {
+          throw this.corrupt("package directory has unsafe permissions", {
+            path: rel,
+          });
+        }
+        this.walkPackageDirSync(full, rel);
+        continue;
+      }
+      if (
+        dirent.isFIFO() ||
+        dirent.isSocket() ||
+        dirent.isBlockDevice() ||
+        dirent.isCharacterDevice()
+      ) {
+        throw this.corrupt("unsupported entry type in package directory", {
+          path: rel,
+        });
+      }
+      // DT_UNKNOWN fallback for filesystems that omit dirent types.
+      const stat = lstatSync(full);
       if (stat.isSymbolicLink()) {
         if (!this.manifestByPath.has(rel)) {
           throw this.corrupt("unexpected symlink in package directory", {
@@ -507,7 +847,7 @@ class RealizationChecker {
             path: rel,
           });
         }
-        await this.walkPackageDir(full, rel);
+        this.walkPackageDirSync(full, rel);
         continue;
       }
       if (stat.isFile()) {

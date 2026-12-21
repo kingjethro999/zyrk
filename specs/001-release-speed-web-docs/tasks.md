@@ -22,14 +22,14 @@
 
 ## Phase 4: User Story 2 — Fast Shared Realization Reuse & Verification (P1)
 
-- [ ] T010 [P] Add `computeContextIds()`, optional `byKey`, and sorted-edge fast path in `src/store/graph.ts`
-- [ ] T011 [P] Accept optional `precomputedContexts` in `selectRealizationDirs()` in `src/store/paths.ts`
-- [ ] T012 [P] Reuse/cap read buffers (64 KiB) and add `O_NONBLOCK` in `verifyObjectPayload()` in `src/store/objects.ts`
-- [ ] T013 Optimize `verifyRealization()` and `RealizationChecker` in `src/store/verify.ts` (pre-validated dirs, 64 KiB buffer reuse, skip redundant `lstat`, `withFileTypes` walk)
-- [ ] T014 Deduplicate unique contexts and add bounded worker-pool concurrency in `src/store/realize.ts`
-- [ ] T015 Verify `tsc` and store/graph/workspace test suites (`store-verify`, `store-publish-race`, `store-commands`, `runtime-fixture`, `workspace-install`, `graph`)
-- [ ] T016 Run repeatable post-optimization warm `web/` install timings (2+ runs) and confirm >10× speedup vs baseline
-- [ ] T017 Commit US2 changes atomically
+- [x] T010 [P] Add `computeContextIds()`, optional `byKey`, and sorted-edge fast path in `src/store/graph.ts`
+- [x] T011 [P] Accept optional `precomputedContexts` in `selectRealizationDirs()` in `src/store/paths.ts`
+- [x] T012 [P] Reuse/cap read buffers (64 KiB) and add `O_NONBLOCK` in `verifyObjectPayload()` in `src/store/objects.ts`
+- [x] T013 Optimize `verifyRealization()` and `RealizationChecker` in `src/store/verify.ts` (pre-validated dirs, 64 KiB buffer reuse, skip redundant `lstat`, `withFileTypes` walk)
+- [x] T014 Deduplicate unique contexts and add bounded worker-pool concurrency in `src/store/realize.ts`
+- [x] T015 Verify `tsc` and store/graph/workspace test suites (`store-verify`, `store-publish-race`, `store-commands`, `runtime-fixture`, `workspace-install`, `graph`)
+- [x] T016 Run repeatable post-optimization warm `web/` install timings (2+ runs) and confirm >10× speedup vs baseline
+- [x] T017 Commit US2 changes atomically
 
 ## Phase 5: User Story 4 — Complete Web Documentation & Search Index (P2)
 
