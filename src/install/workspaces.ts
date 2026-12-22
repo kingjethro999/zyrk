@@ -3,7 +3,8 @@
  */
 import { lstat, readFile, opendir, realpath } from "node:fs/promises";
 import * as path from "node:path";
-import { valid, validRange, satisfies } from "semver";
+import { valid, satisfies } from "semver";
+import { resolveWorkspaceSpec } from "./workspace-spec.ts";
 import { ZyrkError } from "../errors.ts";
 import { isErrno } from "../util/fsx.ts";
 import { sha512Hex } from "../util/hash.ts";
@@ -385,18 +386,14 @@ export function planWorkspaceDependencies(
         let selection: WorkspaceDependency["selection"];
         let effectiveSpec = spec;
         if (spec.startsWith("workspace:")) {
-          const local = byName.get(name);
-          const range = spec.slice("workspace:".length);
-          if (
-            !local ||
-            !range ||
-            (!["*", "^", "~"].includes(range) &&
-              (!validRange(range) ||
-                !satisfies(local.manifest.version!, range)))
-          )
-            invalid(
-              `importer ${importer.id} has an unsatisfied workspace reference ${name}`,
-            );
+          const local = resolveWorkspaceSpec(
+            spec,
+            name,
+            importer,
+            project,
+            byName,
+            invalid,
+          );
           selection = { kind: "local", importer: local.id };
         } else if (spec.startsWith("file:") || spec.startsWith("link:")) {
           const relative = spec.slice(spec.indexOf(":") + 1);

@@ -20,6 +20,7 @@ import {
 import { parseRequirement } from "../resolve/spec.ts";
 import { sourceIdOf, sha512Hex } from "../util/hash.ts";
 import { ZyrkError } from "../errors.ts";
+import { resolveWorkspaceSpec } from "./workspace-spec.ts";
 import {
   planWorkspaceDependencies,
   type WorkspaceProject,
@@ -205,15 +206,18 @@ async function resolveWorkspaceGraphPass(
       let requirement: ReturnType<typeof parseRequirement> | undefined;
       if (!local) {
         if (spec.startsWith("workspace:")) {
-          const candidate = byName.get(name),
-            range = spec.slice(10);
-          if (
-            !candidate ||
-            (!["*", "^", "~"].includes(range) &&
-              !satisfies(candidate.manifest.version!, range))
-          )
-            fail(`unsatisfied workspace peer ${name}`);
-          local = candidate;
+          const importer =
+            parent.kind === "local"
+              ? project.importers.find((item) => item.id === parent.importer)!
+              : project.importers.find((item) => item.id === ".")!;
+          local = resolveWorkspaceSpec(
+            spec,
+            name,
+            importer,
+            project,
+            byName,
+            (why) => fail(why),
+          );
         } else {
           requirement = parseRequirement(name, spec);
           const candidate = byName.get(name);
