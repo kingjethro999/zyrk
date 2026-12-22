@@ -11,6 +11,7 @@ import {
   planWorkspaceDependencies,
   selectWorkspaceImporters,
   workspaceScriptOrder,
+  type WorkspaceFilterInput,
 } from "../install/workspaces.ts";
 import { PROJECT_STATE_DIR } from "../project/projection.ts";
 import { acquireLock } from "../util/locks.ts";
@@ -55,7 +56,7 @@ export async function runProjectCommand(
   options: ProjectCommandOptions,
 ): Promise<number> {
   const selectors: string[] = [];
-  const filters: string[] = [];
+  const filters: WorkspaceFilterInput[] = [];
   let recursive = false,
     parallel = false,
     consumed = 0;
@@ -86,7 +87,7 @@ export async function runProjectCommand(
           "ZYRK_USAGE",
           "Provide a workspace filter pattern after --filter.",
         );
-      filters.push(pattern);
+      filters.push({ raw: pattern });
       consumed += 2;
     } else if (arg.startsWith("--filter=")) {
       const pattern = arg.slice(9);
@@ -95,7 +96,25 @@ export async function runProjectCommand(
           "ZYRK_USAGE",
           "Provide a workspace filter pattern after --filter=.",
         );
-      filters.push(pattern);
+      filters.push({ raw: pattern });
+      consumed++;
+    } else if (arg === "--filter-prod") {
+      const pattern = options.args[consumed + 1];
+      if (!pattern)
+        throw fail(
+          "ZYRK_USAGE",
+          "Provide a workspace filter pattern after --filter-prod.",
+        );
+      filters.push({ raw: pattern, prodOnly: true });
+      consumed += 2;
+    } else if (arg.startsWith("--filter-prod=")) {
+      const pattern = arg.slice(14);
+      if (!pattern)
+        throw fail(
+          "ZYRK_USAGE",
+          "Provide a workspace filter pattern after --filter-prod=.",
+        );
+      filters.push({ raw: pattern, prodOnly: true });
       consumed++;
     } else if (arg === "--recursive" || arg === "-r") {
       recursive = true;
@@ -126,7 +145,9 @@ export async function runProjectCommand(
     let selected;
     if (filters.length) {
       const plan = planWorkspaceDependencies(workspace);
-      selected = filterWorkspaceImporters(workspace, plan, filters);
+      selected = filterWorkspaceImporters(workspace, plan, filters, {
+        cwd: options.cwd,
+      });
     } else if (recursive) {
       const nonRoot = workspace.importers.filter((item) => item.id !== ".");
       const order = workspaceScriptOrder(planWorkspaceDependencies(workspace));

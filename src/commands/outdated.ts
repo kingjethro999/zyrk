@@ -12,6 +12,7 @@ import {
   planWorkspaceDependencies,
   resolveCatalogSpec,
   selectWorkspaceImporters,
+  type WorkspaceFilterInput,
   type WorkspaceProject,
 } from "../install/workspaces.ts";
 import { readLockfile } from "../lockfile/read.ts";
@@ -87,7 +88,7 @@ export async function runOutdatedCommand(
   options: OutdatedOptions,
 ): Promise<number> {
   const selectors: string[] = [];
-  const filters: string[] = [];
+  const filters: WorkspaceFilterInput[] = [];
   let recursive = false;
   let offline = false;
   let failOnOutdated = false;
@@ -108,12 +109,23 @@ export async function runOutdatedCommand(
     } else if (arg === "--filter" || arg === "-F") {
       const value = options.args[i + 1];
       if (!value) usage("Provide a workspace filter pattern after --filter.");
-      filters.push(value);
+      filters.push({ raw: value });
       i += 1;
     } else if (arg.startsWith("--filter=")) {
       const value = arg.slice(9);
       if (!value) usage("Provide a workspace filter pattern after --filter=.");
-      filters.push(value);
+      filters.push({ raw: value });
+    } else if (arg === "--filter-prod") {
+      const value = options.args[i + 1];
+      if (!value)
+        usage("Provide a workspace filter pattern after --filter-prod.");
+      filters.push({ raw: value, prodOnly: true });
+      i += 1;
+    } else if (arg.startsWith("--filter-prod=")) {
+      const value = arg.slice(14);
+      if (!value)
+        usage("Provide a workspace filter pattern after --filter-prod=.");
+      filters.push({ raw: value, prodOnly: true });
     } else if (arg === "--recursive" || arg === "-r") {
       recursive = true;
     } else if (arg === "--offline") {
@@ -154,6 +166,7 @@ export async function runOutdatedCommand(
           workspace,
           planWorkspaceDependencies(workspace),
           filters,
+          { cwd: options.cwd },
         )
       : recursive
         ? workspace.importers.filter((item) => item.id !== ".")

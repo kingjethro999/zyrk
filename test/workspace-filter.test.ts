@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -228,5 +229,124 @@ describe("workspace filtering and monorepo CLI", () => {
     const bareParallel = await cli(["run", "--parallel", "ping"]);
     expect(bareParallel.code).not.toBe(0);
     expect(bareParallel.err).toContain("ZYRK_USAGE");
+  });
+
+  it("supports exclude-self (^), directory selectors ({dir}, ./path), changed-ref seam, prod-only edges, and rejects unsafe git refs", async () => {
+    await mkdir(path.join(project, "packages/devtool"), { recursive: true });
+    await writeFile(
+      path.join(project, "packages/devtool/package.json"),
+      JSON.stringify({
+        name: "@ws/devtool",
+        version: "1.0.0",
+        devDependencies: { "@ws/core": "workspace:*" },
+        scripts: { ping: 'node -e "console.log(\\"devtool-ok\\")"' },
+      }),
+    );
+    const ws = await discoverWorkspaces(project);
+    const plan = planWorkspaceDependencies(ws);
+    const names = (
+      filters: string[],
+      opts?: Parameters<typeof filterWorkspaceImporters>[3],
+    ) =>
+      filterWorkspaceImporters(ws, plan, filters, opts).map(
+        (i) => i.manifest.name,
+      );
+
+    // Exclude-self traversals
+    expect(names(["@ws/app^..."])).toEqual(["@ws/core", "@ws/mid"]);
+    expect(names(["...^@ws/core"])).toEqual([
+      "@ws/devtool",
+      "@ws/mid",
+      "@ws/app",
+    ]);
+    expect(names(["...^@ws/mid^..."])).toEqual(["@ws/core", "@ws/app"]);
+
+    // prodOnly excludes devDependencies edges
+    expect(names(["...@ws/core"], { prodOnly: true })).toEqual([
+      "@ws/core",
+      "@ws/mid",
+      "@ws/app",
+    ]);
+
+    // Directory selectors from root and nested cwd
+    expect(names(["{packages/app}"])).toEqual(["@ws/app"]);
+    expect(
+      names(["{packages/*}", "!{packages/legacy}", "!{packages/devtool}"]),
+    ).toEqual(["@ws/core", "@ws/mid", "@ws/app"]);
+    expect(names(["...{packages/core}"], { prodOnly: true })).toEqual([
+      "@ws/core",
+      "@ws/mid",
+      "@ws/app",
+    ]);
+    expect(names(["./mid"], { cwd: path.join(project, "packages") })).toEqual([
+      "@ws/mid",
+    ]);
+    expect(
+      names(["../core"], { cwd: path.join(project, "packages/app") }),
+    ).toEqual(["@ws/core"]);
+
+    // Changed-files seam
+    const seam = () => ["packages/core/index.js"];
+    expect(names(["[HEAD~1]"], { changedFiles: seam })).toEqual(["@ws/core"]);
+    expect(
+      names(["...[HEAD~1]"], { changedFiles: seam, prodOnly: true }),
+    ).toEqual(["@ws/core", "@ws/mid", "@ws/app"]);
+
+    // Option-injection defense on git refs
+    expect(() => names(["[--exec=id]"])).toThrowError(
+      /Unsafe or empty git ref/,
+    );
+    expect(() => names(["[]"])).toThrowError(/Unsafe or empty git ref/);
+  });
+
+  it("resolves real git ref changes via --filter ...[HEAD~1] and honors --filter-prod on CLI", async () => {
+    await mkdir(path.join(project, "packages/devtool"), { recursive: true });
+    await writeFile(
+      path.join(project, "packages/devtool/package.json"),
+      JSON.stringify({
+        name: "@ws/devtool",
+        version: "1.0.0",
+        devDependencies: { "@ws/core": "workspace:*" },
+        scripts: { ping: 'node -e "console.log(\\"devtool-ok\\")"' },
+      }),
+    );
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: project,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+        stdio: "pipe",
+      });
+    git("init");
+    git("add", ".");
+    git("commit", "-m", "initial");
+    await writeFile(
+      path.join(project, "packages/core/changed.txt"),
+      "change\n",
+    );
+    git("add", ".");
+    git("commit", "-m", "touch core");
+
+    expect((await cli(["install"])).code).toBe(0);
+
+    const allDependents = await cli(["run", "--filter", "...[HEAD~1]", "ping"]);
+    expect(allDependents.code).toBe(0);
+    expect(allDependents.out).toContain("core-ok");
+    expect(allDependents.out).toContain("mid-ok");
+    expect(allDependents.out).toContain("app-ok");
+    expect(allDependents.out).toContain("devtool-ok");
+    expect(allDependents.out).not.toContain("legacy-ok");
+
+    const prodOnly = await cli(["run", "--filter-prod", "...[HEAD~1]", "ping"]);
+    expect(prodOnly.code).toBe(0);
+    expect(prodOnly.out).toContain("core-ok");
+    expect(prodOnly.out).toContain("mid-ok");
+    expect(prodOnly.out).toContain("app-ok");
+    expect(prodOnly.out).not.toContain("devtool-ok");
   });
 });
