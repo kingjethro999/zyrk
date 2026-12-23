@@ -1,5 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "installCommand": "sh ../install.sh && zyrk install --frozen-lockfile",
+  "installCommand": "curl -fsSL https://raw.githubusercontent.com/kingjethro999/zyrk/main/install.sh | sh && zyrk install --frozen-lockfile",
   "buildCommand": "zyrk run build"
 }
