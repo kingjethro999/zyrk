@@ -45,6 +45,8 @@ import { acquireLock } from "../util/locks.ts";
 import { registerGeneration } from "../install/metadata.ts";
 import { openStoreDb } from "../store/db.ts";
 import { installBudgets } from "../install/budgets.ts";
+import { loadReleaseAgePolicy } from "../install/release-policy.ts";
+import { gateReleaseAge } from "../resolve/release-age.ts";
 import { materializePrivate } from "../install/private.ts";
 import { randomId } from "../util/ids.ts";
 
@@ -139,8 +141,9 @@ async function runTemporaryTool(
   const env = options.env ?? process.env;
 
   const split = splitDlxSpec(options.spec);
+  const releaseAge = await loadReleaseAgePolicy({ env, projectDir: cwd });
   const resolved = await resolveRequirements({
-    provider: registry,
+    provider: releaseAge ? gateReleaseAge(registry, releaseAge) : registry,
     limits: installBudgets(env).resolveBudget!,
     requirements: [{ name: split.name, spec: split.versionSpec }],
   });

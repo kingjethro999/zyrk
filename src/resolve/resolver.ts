@@ -37,6 +37,7 @@ import {
   type OverridePolicy,
   type OverrideContext,
 } from "./overrides.ts";
+import { releaseAgeError } from "./release-age.ts";
 import { parseRequirement } from "./spec.ts";
 
 export type MetadataProvider = {
@@ -862,6 +863,11 @@ async function selectVersion(
   }
   const packument = await state.packumentOf(req.realName);
   const fail = (message: string, remedy: string): ZyrkError =>
+    releaseAgeError(
+      req.realName,
+      { kind: req.targetKind, spec: req.targetSpec },
+      packument,
+    ) ??
     new ZyrkError("ZYRK_RESOLUTION_FAILED", message, {
       detail: { name: req.realName, spec: req.targetSpec },
       remedy,

@@ -797,6 +797,7 @@ export async function handleOutdated(
     return await runOutdatedCommand({
       cwd,
       args: parsed.commandArgs,
+      env: options.env,
       registry,
       json: parsed.json,
       stdout: options.stdout,

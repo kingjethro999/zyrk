@@ -77,6 +77,12 @@ import { loadProjectPatches, applyProjectPatches } from "../commands/patch.ts";
 import { prepareRepair } from "./repair.ts";
 import { assertSupportedSourcePayload } from "./source-policy.ts";
 import { registerGeneration } from "./metadata.ts";
+import { computeDependencyPlan } from "./plan.ts";
+import { loadReleaseAgePolicy, RELEASE_AGE_KEYS } from "./release-policy.ts";
+import {
+  gateReleaseAge,
+  type ReleaseTimesProvider,
+} from "../resolve/release-age.ts";
 import {
   candidates,
   candidateDigest,
@@ -153,6 +159,10 @@ export async function installWorkspaceProject(
   // recovering a previous generation. Revalidate under the project lock below.
   if (options.importNpm)
     await readNpmWorkspaceImport(root, await discoverWorkspaces(root), options);
+  const releaseAge = await loadReleaseAgePolicy({
+    env: options.env ?? process.env,
+    projectDir: root,
+  });
   await realDirectory(path.join(root, ".zyrk-local"));
   const held = await acquireLock(path.join(root, ".zyrk-local/project.lock"), {
     name: "workspace install",
@@ -192,7 +202,13 @@ export async function installWorkspaceProject(
       (!object(manifest.zyrk) ||
         Object.keys(manifest.zyrk).some(
           (k) =>
-            !["scripts", "audit", "patches", "mutablePackages"].includes(k),
+            ![
+              "scripts",
+              "audit",
+              "patches",
+              "mutablePackages",
+              ...RELEASE_AGE_KEYS,
+            ].includes(k),
         ))
     )
       unsupported(
@@ -265,6 +281,7 @@ export async function installWorkspaceProject(
             !options.frozen && !options.offline,
           ),
       graph: WorkspaceGraph | undefined = imported;
+    let heldBack: string | undefined;
 
     if (existing) {
       const ext = existing.doc.zyrk!;
@@ -284,22 +301,29 @@ export async function installWorkspaceProject(
           "offline/frozen workspace install needs a compatible lock",
         );
       options.onProgress?.({ phase: "resolving" });
-      graph = await resolveWorkspaceGraph(
-        project,
-        {
-          origin: options.registry.origin,
-          originFor: (name: string) => options.registry.originFor(name),
-          packument: (name) =>
-            options.registry.packument(name, {
-              signal: operation.operation.signal,
-            }),
-        },
-        {
-          ...(existing ? { previous: existing.graph } : {}),
-          fresh: mutation.fresh,
-          ...options.resolveBudget,
-          preservePlatformVariants: true,
-        },
+      const { signal } = operation.operation;
+      const metadata: ReleaseTimesProvider = {
+        origin: options.registry.origin,
+        originFor: (name) => options.registry.originFor(name),
+        packument: (name) => options.registry.packument(name, { signal }),
+        publishTimes: (name) => options.registry.publishTimes(name, { signal }),
+      };
+      const gate =
+        releaseAge &&
+        gateReleaseAge(metadata, releaseAge, existing?.graph.nodes);
+      graph = await resolveWorkspaceGraph(project, gate ?? metadata, {
+        ...(existing && !options.mutation?.dedupe
+          ? { previous: existing.graph }
+          : {}),
+        fresh: mutation.fresh,
+        ...options.resolveBudget,
+        preservePlatformVariants: true,
+      });
+      heldBack = gate?.heldBack(
+        graph.nodes,
+        graph.nodes.flatMap((node) =>
+          node.kind === "local" ? node.edges : [],
+        ),
       );
     }
     mutation.finish(graph);
@@ -322,16 +346,42 @@ export async function installWorkspaceProject(
       lockText = options.frozen
         ? await readFile(path.join(root, "package-lock.json"), "utf8")
         : JSON.stringify(doc, null, 2) + "\n";
+    const portableGraph = graph;
     graph = selectWorkspacePlatform(graph, options.platform, options.omitDev);
     const warnings: string[] = [];
     const omissionSummary = platformOmissionSummary(graph.omissions);
     if (omissionSummary) warnings.push(omissionSummary);
+    if (heldBack) warnings.push(heldBack);
     for (const importer of project.importers)
       for (const stage of ["preinstall", "install", "postinstall"])
         if (importer.manifest.scripts?.[stage])
           warnings.push(
             `${importer.id}: ${stage} hook was not run; invoke it explicitly after installation.`,
           );
+    if (options.plan) {
+      // Everything below this point publishes; a plan stops here.
+      const importers = new Map(project.importers.map((i) => [i.id, i]));
+      const registryNodes = (graph: WorkspaceGraph | undefined) =>
+        graph?.nodes.filter((node) => node.kind === "registry") ?? [];
+      return {
+        readiness: "plan",
+        packages: registryNodes(portableGraph).length,
+        reused: 0,
+        warnings,
+        plan: computeDependencyPlan({
+          manifests: manifestChanges.map(({ id, before }) => {
+            const { manifest } = importers.get(id)!;
+            return {
+              workspace: manifest.name ?? id,
+              original: JSON.parse(before) as Record<string, unknown>,
+              proposed: { ...manifest },
+            };
+          }),
+          priorNodes: registryNodes(existing?.graph),
+          resolvedNodes: registryNodes(portableGraph),
+        }),
+      };
+    }
     if (options.lockfileOnly) {
       await publishWorkspaceProjection(
         root,

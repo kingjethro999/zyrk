@@ -17,6 +17,7 @@ import {
   refineWorkspaceOverride,
   WorkspaceOverrideRestart,
 } from "./workspace-overrides.ts";
+import { releaseAgeError } from "../resolve/release-age.ts";
 import { parseRequirement } from "../resolve/spec.ts";
 import { sourceIdOf, sha512Hex } from "../util/hash.ts";
 import { ZyrkError } from "../errors.ts";
@@ -264,8 +265,15 @@ async function resolveWorkspaceGraphPass(
                 Object.keys(doc.versions).filter((value) => valid(value)),
                 requirement.targetSpec,
               );
-      if (!selectedVersion || !doc.versions[selectedVersion])
+      if (!selectedVersion || !doc.versions[selectedVersion]) {
+        const denied = releaseAgeError(
+          requirement.realName,
+          { kind: requirement.targetKind, spec: requirement.targetSpec },
+          doc,
+        );
+        if (denied) throw denied;
         return fail(`no matching registry selection for ${name}`);
+      }
       const version = selectedVersion;
       const entry = doc.versions[version]!;
       if (

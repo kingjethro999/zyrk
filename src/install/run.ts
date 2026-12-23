@@ -53,7 +53,12 @@ import {
   resolveRequirements,
   type FinalizedGraph,
 } from "../resolve/resolver.ts";
+import {
+  gateReleaseAge,
+  type ReleaseTimesProvider,
+} from "../resolve/release-age.ts";
 import { parseRequirement } from "../resolve/spec.ts";
+import { loadReleaseAgePolicy, RELEASE_AGE_KEYS } from "./release-policy.ts";
 import { readLockfile, assertFrozenCompatible } from "../lockfile/read.ts";
 import { writeLockfile } from "../lockfile/write.ts";
 import {
@@ -119,6 +124,8 @@ export type InstallOptions = {
     remove?: readonly string[];
     update?: readonly string[];
     latest?: boolean;
+    /** Reselect every importer from scratch instead of keeping locked picks. */
+    dedupe?: boolean;
   };
   saveExact?: boolean;
   frozen?: boolean;
@@ -247,7 +254,13 @@ async function readManifest(
     (!object(doc.zyrk) ||
       Object.keys(doc.zyrk).some(
         (key) =>
-          !["scripts", "audit", "patches", "mutablePackages"].includes(key),
+          ![
+            "scripts",
+            "audit",
+            "patches",
+            "mutablePackages",
+            ...RELEASE_AGE_KEYS,
+          ].includes(key),
       ) ||
       (doc.zyrk.scripts !== undefined &&
         (!object(doc.zyrk.scripts) ||
@@ -264,7 +277,7 @@ async function readManifest(
   )
     throw error(
       "ZYRK_POLICY_DENIED",
-      "Project zyrk policy contains unsupported settings; use documented script, patch, audit, or mutable-package configuration.",
+      "Project zyrk policy contains unsupported settings; use documented script, patch, audit, release-age, or mutable-package configuration.",
     );
   return { doc: doc as Manifest, text };
 }
@@ -291,17 +304,16 @@ export async function installProject(
     fetchBudget: { ...budgets.fetchBudget, ...options.fetchBudget },
   };
   if (await findWorkspaceRoot(options.projectDir)) {
-    if (options.plan)
-      throw error(
-        "ZYRK_USAGE",
-        "--plan is not supported for workspace projects yet; run the command without --plan or preview in a non-workspace project.",
-      );
     const { installWorkspaceProject } = await import("./workspace-install.ts");
     return installWorkspaceProject(options);
   }
   const project = await realpath(options.projectDir);
   const preliminaryManifest = (await readManifest(project)).doc;
   const preliminaryOverrides = createRootOverrides(preliminaryManifest);
+  const releaseAge = await loadReleaseAgePolicy({
+    env: options.env ?? process.env,
+    projectDir: project,
+  });
   if (options.importNpm) {
     const preliminaryLock = (
       await readLockfile(path.join(project, "package-lock.json"))
@@ -493,6 +505,7 @@ export async function installProject(
       }
     }
     let resolved: FinalizedGraph | undefined;
+    let heldBack: string | undefined;
     if (options.importNpm && (!existing || existing.zyrk))
       throw lockMismatch(
         "import --from npm requires an existing npm-only lockfile",
@@ -541,22 +554,22 @@ export async function installProject(
           : undefined;
       const fresh = new Set(specs.map((spec) => npa(spec).name));
       options.onProgress?.({ phase: "resolving" });
+      const { signal } = operation.operation;
+      const metadata: ReleaseTimesProvider = {
+        origin: options.registry.origin,
+        originFor: (name) => options.registry.originFor(name),
+        packument: (name) => options.registry.packument(name, { signal }),
+        versionManifest: (name, version) =>
+          options.registry.versionManifest(name, version, { signal }),
+        publishTimes: (name) => options.registry.publishTimes(name, { signal }),
+      };
+      const gate =
+        releaseAge && gateReleaseAge(metadata, releaseAge, priorNodes);
       resolved = await resolveRequirements({
         overrides,
         limits: options.resolveBudget!,
         preservePlatformVariants: true,
-        provider: {
-          origin: options.registry.origin,
-          originFor: (name: string) => options.registry.originFor(name),
-          packument: (name) =>
-            options.registry.packument(name, {
-              signal: operation.operation.signal,
-            }),
-          versionManifest: (name, version) =>
-            options.registry.versionManifest(name, version, {
-              signal: operation.operation.signal,
-            }),
-        },
+        provider: gate ?? metadata,
         requirements: Object.entries(allDeps)
           .map(([name, spec]) => {
             if (updating && updateNames.has(name)) {
@@ -613,6 +626,17 @@ export async function installProject(
               : { optional: true }),
           })),
       });
+      heldBack = gate?.heldBack(
+        resolved.nodes,
+        resolved.roots.map(({ name, target }) => ({
+          name,
+          target,
+          spec:
+            mutation?.latest && updateNames.has(name)
+              ? "latest"
+              : (allDeps[name] ?? ""),
+        })),
+      );
       if (updating && mutation?.latest)
         for (const name of updateNames) {
           const selected = resolved.nodes.find((node) =>
@@ -710,6 +734,7 @@ export async function installProject(
     if (omissionSummary) warnings.push(omissionSummary);
     const peerSummary = unmetPeerSummary(resolved.unmetPeers ?? []);
     if (peerSummary) warnings.push(peerSummary);
+    if (heldBack) warnings.push(heldBack);
     for (const stage of ["preinstall", "install", "postinstall"])
       if (manifest.scripts?.[stage])
         warnings.push(
@@ -724,13 +749,9 @@ export async function installProject(
         reused: 0,
         warnings,
         plan: computeDependencyPlan({
-          originalManifest: originalManifestDoc,
-          proposedManifest: manifest,
+          manifests: [{ original: originalManifestDoc, proposed: manifest }],
           priorNodes,
-          resolvedNodes: activeNodes.map((node) => ({
-            name: node.name,
-            version: node.version,
-          })),
+          resolvedNodes: resolved.nodes,
         }),
       };
     }

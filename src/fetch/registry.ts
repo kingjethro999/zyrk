@@ -44,6 +44,15 @@ export const DEFAULT_MAX_TARBALL_BYTES = 512 * 1024 * 1024;
 /** Bounds the complete metadata closure while allowing large framework graphs. */
 export const DEFAULT_MAX_TOTAL_METADATA_BYTES = 256 * 1024 * 1024;
 
+/**
+ * Full documents carry every release's publish time next to its complete
+ * manifest and run far larger than install metadata (Vite's passes 39 MB),
+ * so they are bounded separately and only a few are held at once.
+ */
+export const DEFAULT_MAX_HISTORY_BYTES = 128 * 1024 * 1024;
+export const DEFAULT_MAX_TOTAL_HISTORY_BYTES = 2 * 1024 * 1024 * 1024;
+const HISTORY_CONCURRENCY = 4;
+
 /** Fifteen minutes per registry operation, including archive transfer. */
 export const DEFAULT_REQUEST_DEADLINE_MS = 900_000;
 
@@ -84,6 +93,17 @@ export interface Packument {
   distTags: Record<string, string>;
   versions: Record<string, PackumentVersion>;
   modified?: string;
+  /** Versions removed from `versions` by release policy, never by a registry. */
+  withheld?: Readonly<Record<string, WithheldVersion>>;
+  /** Tags as published, present when `withheld` is. */
+  publishedTags?: Readonly<Record<string, string>>;
+}
+
+export interface WithheldVersion {
+  /** Absent when the registry reported no usable time for the version. */
+  publishedAt?: string;
+  minimumAge: string;
+  scope: "user" | "project";
 }
 
 export interface RegistryClientOptions {
@@ -104,6 +124,10 @@ export interface RegistryClientOptions {
   /** Total decoded metadata work across this client invocation. */
   maxTotalMetadataBytes?: number;
   maxMetadataVersions?: number;
+  /** Decoded bytes of one full document fetched for its publish times. */
+  maxHistoryBytes?: number;
+  /** Total decoded full-document bytes across this client invocation. */
+  maxTotalHistoryBytes?: number;
   /** End-to-end deadline across retries, redirects and body consumption. */
   requestDeadlineMs?: number;
   signal?: AbortSignal;
@@ -130,7 +154,10 @@ export class RegistryClient {
   readonly #maxTarballBytes: number;
   readonly #maxMetadataBytes: number;
   readonly #maxTotalMetadataBytes: number;
+  readonly #maxHistoryBytes: number;
+  readonly #maxTotalHistoryBytes: number;
   #metadataBudget = { bytes: 0 };
+  #history = { bytes: 0, active: 0, waiting: [] as Array<() => void> };
   readonly #maxMetadataVersions: number;
   readonly #requestDeadlineMs: number;
   readonly #signal: AbortSignal | undefined;
@@ -179,6 +206,14 @@ export class RegistryClient {
       options.maxMetadataVersions ?? 100_000,
       "maxMetadataVersions",
     );
+    this.#maxHistoryBytes = positiveLimit(
+      options.maxHistoryBytes ?? DEFAULT_MAX_HISTORY_BYTES,
+      "maxHistoryBytes",
+    );
+    this.#maxTotalHistoryBytes = positiveLimit(
+      options.maxTotalHistoryBytes ?? DEFAULT_MAX_TOTAL_HISTORY_BYTES,
+      "maxTotalHistoryBytes",
+    );
     this.#requestDeadlineMs = positiveLimit(
       options.requestDeadlineMs ?? DEFAULT_REQUEST_DEADLINE_MS,
       "requestDeadlineMs",
@@ -219,6 +254,7 @@ export class RegistryClient {
         (a, b) => b.scope.pathname.length - a.scope.pathname.length,
       );
       client.#metadataBudget = this.#metadataBudget;
+      client.#history = this.#history;
       this.#scopedClients.set(scope, client);
     }
     // A containing public registry must not borrow a credential belonging to a
@@ -292,6 +328,52 @@ export class RegistryClient {
       this.#origin,
       this.#maxMetadataVersions,
     );
+  }
+
+  /** Publish time of each version, from the registry's full document. */
+  async publishTimes(
+    name: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<Readonly<Record<string, string>>> {
+    const selected = this.forPackage(name);
+    if (selected !== this) return selected.publishTimes(name, options);
+    const url = `${this.#registry}${escapePackageName(name)}`;
+    this.#logger?.debug("fetching publish times", { name, url });
+    const history = this.#history;
+    if (history.active >= HISTORY_CONCURRENCY)
+      await new Promise<void>((resolve) => history.waiting.push(resolve));
+    else history.active += 1;
+    try {
+      const raw = await this.#withRequest(
+        url,
+        "application/json",
+        (response) =>
+          readJsonBody(response, (bytes, responseBytes) => {
+            history.bytes += bytes;
+            if (responseBytes > this.#maxHistoryBytes)
+              throw resourceLimit(
+                "publish history bytes",
+                this.#maxHistoryBytes,
+                "maxHistoryBytes",
+              );
+            if (history.bytes > this.#maxTotalHistoryBytes)
+              throw resourceLimit(
+                "total publish history bytes",
+                this.#maxTotalHistoryBytes,
+                "maxTotalHistoryBytes",
+              );
+          }),
+        options.signal,
+      );
+      return publishTimesOf(raw);
+    } catch (error) {
+      throw mapFetchError(error, `fetch publish times for ${name}`);
+    } finally {
+      // Hand the slot straight to the next waiter so `active` stays exact.
+      const next = history.waiting.shift();
+      if (next === undefined) history.active -= 1;
+      else next();
+    }
   }
 
   /** Fetch one exact version without transferring every release in a packument. */
@@ -409,24 +491,10 @@ export class RegistryClient {
       );
   }
 
-  async #readMetadata(response: RegistryResponse): Promise<unknown> {
-    const buffers: Buffer[] = [];
-    let bytes = 0;
-    for await (const chunk of response.body) {
-      const buffer = Buffer.from(chunk as Uint8Array);
-      bytes += buffer.length;
-      this.#countMetadataBytes(buffer.length, bytes);
-      buffers.push(buffer);
-    }
-    try {
-      return JSON.parse(Buffer.concat(buffers).toString("utf8")) as unknown;
-    } catch {
-      throw new ZyrkError(
-        "ZYRK_RESOLUTION_FAILED",
-        "Registry returned invalid metadata JSON.",
-        { remedy: "Retry against a well-formed npm registry." },
-      );
-    }
+  #readMetadata(response: RegistryResponse): Promise<unknown> {
+    return readJsonBody(response, (bytes, responseBytes) =>
+      this.#countMetadataBytes(bytes, responseBytes),
+    );
   }
 
   /**
@@ -1117,6 +1185,42 @@ function httpStatusError(
       ...(cause === undefined ? {} : { cause }),
     },
   );
+}
+
+/** Read a JSON body, letting `count` refuse it before it is buffered whole. */
+async function readJsonBody(
+  response: RegistryResponse,
+  count: (bytes: number, responseBytes: number) => void,
+): Promise<unknown> {
+  const buffers: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    const buffer = Buffer.from(chunk as Uint8Array);
+    bytes += buffer.length;
+    count(buffer.length, bytes);
+    buffers.push(buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(buffers).toString("utf8")) as unknown;
+  } catch {
+    throw new ZyrkError(
+      "ZYRK_RESOLUTION_FAILED",
+      "Registry returned invalid metadata JSON.",
+      { remedy: "Retry against a well-formed npm registry." },
+    );
+  }
+}
+
+function publishTimesOf(raw: unknown): Record<string, string> {
+  const times = Object.create(null) as Record<string, string>;
+  const time =
+    typeof raw === "object" && raw !== null
+      ? (raw as Record<string, unknown>)["time"]
+      : undefined;
+  if (typeof time !== "object" || time === null) return times;
+  for (const [version, value] of Object.entries(time))
+    if (typeof value === "string") times[version] = value;
+  return times;
 }
 
 function validatePackument(
