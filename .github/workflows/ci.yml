@@ -9,15 +9,15 @@ permissions:
 
 jobs:
   verify:
-    # Sharded: macOS runners cancel jobs at 15 minutes and the full gate
-    # outgrew that budget. Every test still runs on both operating systems,
-    # split across four legs by file (two shards left the macOS leg carrying
-    # the heaviest suites still over the cap).
+    # Sharded: macOS runners cancel long jobs and the full gate outgrew
+    # every budget tried. Every test still runs on both operating systems,
+    # split across eight legs by file (fewer shards left the macOS legs
+    # carrying the heaviest suites still over the cap).
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -33,7 +33,7 @@ jobs:
         if: matrix.shard == 1
       - run: zyrk run typecheck
       - run: zyrk run build
-      - run: ./node_modules/.bin/vitest run --shard=${{ matrix.shard }}/4
+      - run: ./node_modules/.bin/vitest run --shard=${{ matrix.shard }}/8
 
   windows-contract:
     runs-on: windows-latest
