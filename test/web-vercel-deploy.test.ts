@@ -45,7 +45,9 @@ interface ZyrkLockNode {
 describe("web Vercel deployment configuration", () => {
   it("bootstraps zyrk from the checkout installer, never a stale npm pin", () => {
     const config = readJson<VercelConfig>("vercel.json");
-    expect(config.installCommand).toContain("install.sh");
+    // The checkout's own installer script, run as a file: `sh <url>` cannot
+    // open a URL and would break the deploy at the install step.
+    expect(config.installCommand).toMatch(/^sh \.\.\/install\.sh && /);
     expect(config.installCommand).toContain("zyrk install --frozen-lockfile");
     expect(config.installCommand).not.toContain("zyrk@0.6.6");
     expect(config.installCommand).not.toContain("npm install --global");

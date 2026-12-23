@@ -69,6 +69,10 @@ const commands = [
     "Inspect the installed graph or explain why a package instance was selected (--workspace, --filter, --recursive, --json).",
   ],
   [
+    "zyrk licenses",
+    "Group installed packages by declared license from verified local sources (--workspace, --filter, --recursive, --json).",
+  ],
+  [
     "zyrk workspaces [list]",
     "List discovered workspace packages with version, relative path, local dependencies, and script count (--json).",
   ],
@@ -521,6 +525,25 @@ export default function DocsPage() {
                 ) receive partial private copies under <code>.zyrk-local/</code>{" "}
                 along with their dependencies and dependents; unrelated packages
                 remain linked to the shared store.
+              </p>
+              <h3>Wait before taking new releases</h3>
+              <p>
+                Set <code>minimumReleaseAge</code> to keep recently published
+                versions out of dependency selection, including transitive
+                packages, exact pins, and <code>dlx</code> tools. It is off by
+                default. Use minutes or a duration such as <code>12h</code> or{" "}
+                <code>3d</code>.
+              </p>
+              <DocsCodeBlock
+                code={
+                  '{\n  "zyrk": {\n    "minimumReleaseAge": "3d",\n    "minimumReleaseAgeExclude": ["@your-scope/*"]\n  }\n}'
+                }
+              />
+              <p>
+                The same settings in your user configuration cover every
+                project, and a project cannot relax them. Versions already in
+                the lockfile are kept. Age is not evidence that a release is
+                safe.
               </p>
               <SectionNavigation id="script-trust" />
             </section>

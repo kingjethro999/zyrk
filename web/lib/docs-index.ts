@@ -18,7 +18,7 @@ export const docsIndex: readonly DocsEntry[] = [
   {
     id: "commands",
     title: "Command reference",
-    text: "install i fetch add remove update outdated dedupe import run exec dev dlx create next turbopack list why workspaces doctor approve-builds rebuild audit patch patch-commit repair store gc pin unpin projects forget deploy docker self-update completion --plan --check --exit-code --revoke --latest --workspace --filter --parallel --recursive publish pack",
+    text: "install i fetch add remove update outdated dedupe import run exec dev dlx create next turbopack list why licenses workspaces doctor approve-builds rebuild audit patch patch-commit repair store gc pin unpin projects forget deploy docker self-update completion --plan --check --exit-code --revoke --latest --workspace --filter --parallel --recursive publish pack",
   },
   {
     id: "workspaces-overrides",
@@ -33,7 +33,7 @@ export const docsIndex: readonly DocsEntry[] = [
   {
     id: "script-trust",
     title: "Script trust",
-    text: "preinstall install postinstall approve-builds rebuild revoke deniedBuilds mutablePackages zyrk-workspace.json permissions sandbox private builds .zyrk-local",
+    text: "preinstall install postinstall approve-builds rebuild revoke deniedBuilds mutablePackages zyrk-workspace.json permissions sandbox private builds .zyrk-local minimumReleaseAge minimumReleaseAgeExclude release age quarantine supply chain",
   },
   {
     id: "patching-deploy",

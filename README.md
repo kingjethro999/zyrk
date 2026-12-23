@@ -110,6 +110,7 @@ zyrk install -D typescript        # save a development dependency
 zyrk i --frozen-lockfile          # require an unchanged compatible lock
 zyrk install --offline --frozen-lockfile
 zyrk install --omit=dev           # project production roots only
+zyrk install --plan               # preview changes without writing them
 zyrk install --lockfile-only      # write selections without installing
 ```
 
@@ -167,6 +168,40 @@ manifest. It records each approved package name, version, and exact source ID;
 the file can be committed with `package-lock.json` so collaborators do not have
 to repeat the same approval for the same verified source. User-level denials
 still take precedence.
+
+### Wait before taking new releases
+
+Malicious releases are often found and pulled soon after publishing. A minimum
+release age keeps versions published more recently than that out of dependency selection,
+including transitive dependencies, exact pins, and `dlx` / `create` tools. It is
+off unless you set it. In the root `package.json`:
+
+```json
+{
+  "zyrk": {
+    "minimumReleaseAge": "3d",
+    "minimumReleaseAgeExclude": ["@your-scope/*", "urgent-fix@1.2.3"]
+  }
+}
+```
+
+The value is whole minutes or a duration in `m`, `h`, `d`, or `w`. Exclusions
+name a package, one exact version, or a whole scope. The same two settings in
+your user configuration (`~/.config/zyrk/config.json` on Linux) apply to every
+project. Both rules are enforced, each with its own exclusions, so a project can
+be stricter than your user setting but cannot relax it.
+
+zyrk selects the newest version that is old enough and names direct dependencies
+it held back. If nothing old enough matches, the install fails with
+`ZYRK_POLICY_DENIED` instead of falling through to the fresh release. A registry
+that reports no publish times fails the same way; exclude its scope if you trust
+it. `zyrk outdated` leaves withheld versions out.
+
+The policy governs new selections. Versions already in `package-lock.json` are
+kept, so frozen and offline installs do not change; review lockfile changes from
+other people as usual. Publish times come from the registry, and age is not
+evidence that a release is safe. Packages modified inside the window need the
+registry's full metadata document, which makes resolving them slower.
 
 ### Run project scripts
 
@@ -230,7 +265,14 @@ blocked before execution. Existing npm v2/v3 workspace `package-lock.json` selec
 `zyrk import --from npm`, preserving exact versions, aliases and live members.
 Adoption validates the complete graph before project changes; npm shrinkwrap
 precedence and unsupported bundled/external links fail explicitly. Workspace-root production exports include live member closures and assets. Recursive execution supports
-member scripts; filters are exact names or paths, not arbitrary glob expressions.
+member scripts. `--workspace` takes an exact name or path; `--filter` also accepts
+globs, dependency and dependent closures (`app...`, `...core`), directories
+(`{packages/app}`), changes since a Git ref (`[main]`), and negation (`!legacy`).
+
+`--plan` previews a change for the whole workspace and names the member each
+manifest edit belongs to. `zyrk dedupe` reselects every member's dependencies
+within their declared ranges; `zyrk dedupe --check` exits 1 when versions could
+be collapsed and writes nothing to manifests or the lock.
 
 ### Run a one-off tool
 
@@ -304,6 +346,9 @@ not a sandbox.
 | `fetch --frozen-lockfile`                                                                                                           | Prefetch verified locked sources without running scripts or publishing a projection.                                      |
 | `run`, `exec`                                                                                                                       | Execute project scripts or installed binaries; `exec` never fetches.                                                      |
 | `dlx`, `create`                                                                                                                     | Verify and run temporary tool closures.                                                                                   |
+| `outdated`, `dedupe`                                                                                                                | Report available direct updates; collapse duplicate versions within declared ranges.                                      |
+| `licenses`                                                                                                                          | Group installed packages by the license they declare, from verified local sources.                                        |
+| `workspaces`                                                                                                                        | List workspace members, their local dependencies, and catalogs.                                                           |
 | `list`, `why`, `doctor`                                                                                                             | Inspect selected dependencies, dependency paths, and project health.                                                      |
 | `approve-builds`, `rebuild`                                                                                                         | Review and approve exact build candidates; build a new private generation.                                                |
 | `audit`                                                                                                                             | Query exact selected versions under the project privacy policy; distinguish unavailable service from no known advisories. |

@@ -1526,6 +1526,10 @@ h2 {
 .docs-page a:hover {
   color: #7ee0cf;
 }
+.docs-page .header-cta,
+.docs-page .header-cta:hover {
+  color: #0b1614;
+}
 .docs-skip-link {
   position: fixed;
   z-index: 50;
@@ -1731,6 +1735,10 @@ h2 {
   font-size: clamp(28px, 4vw, 43px);
   line-height: 1.12;
   letter-spacing: -0.055em;
+}
+.docs-section > h3 {
+  margin: 32px 0 10px;
+  color: var(--ink);
 }
 .docs-section > p:not(.docs-kicker) {
   color: var(--muted);
