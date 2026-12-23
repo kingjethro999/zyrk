@@ -15,7 +15,9 @@ import {
   type WorkspaceFilterInput,
   type WorkspaceProject,
 } from "../install/workspaces.ts";
-import { readLockfile } from "../lockfile/read.ts";
+import { loadReleaseAgePolicy } from "../install/release-policy.ts";
+import { lockedDirectVersions } from "../install/selections.ts";
+import { gateReleaseAge } from "../resolve/release-age.ts";
 import { CLI_JSON_SCHEMA_VERSION } from "../cli/help.ts";
 
 export type OutdatedEntry = {
@@ -30,6 +32,7 @@ export type OutdatedEntry = {
 export type OutdatedOptions = {
   cwd: string;
   args: readonly string[];
+  env: NodeJS.ProcessEnv;
   registry: RegistryClient;
   json?: boolean;
   stdout: { write(chunk: string): unknown };
@@ -198,15 +201,7 @@ export async function runOutdatedCommand(
   }
 
   const lockRoot = workspaceRoot ?? targets[0]!.directory;
-  const lock = await readLockfile(path.join(lockRoot, "package-lock.json"));
-  const lockNodes = (lock?.doc.zyrk?.nodes ?? {}) as Record<
-    string,
-    { version?: string }
-  >;
-  const lockRoots = (lock?.doc.zyrk?.roots ?? {}) as Record<
-    string,
-    Record<string, string>
-  >;
+  const lockedVersions = await lockedDirectVersions(lockRoot);
 
   type Candidate = {
     pkg: string;
@@ -220,7 +215,6 @@ export async function runOutdatedCommand(
   const multi = targets.length > 1;
 
   for (const target of targets) {
-    const rootEdges = lockRoots[target.id] ?? {};
     for (const group of GROUPS) {
       const deps = target.manifest[group];
       if (!deps) continue;
@@ -239,9 +233,7 @@ export async function runOutdatedCommand(
             ? resolveCatalogSpec(workspace, name, rawSpec, target.id)
             : rawSpec;
         if (range.startsWith("npm:")) continue;
-        const lockedKey = rootEdges[name];
-        const current =
-          (lockedKey ? lockNodes[lockedKey]?.version : undefined) ?? "missing";
+        const current = lockedVersions(target.id, name) ?? "missing";
         candidates.push({
           pkg: name,
           range,
@@ -254,9 +246,22 @@ export async function runOutdatedCommand(
     }
   }
 
+  // Report what `zyrk update` could select, so a policy that withholds a
+  // version never shows it as an available update.
+  const releaseAge = await loadReleaseAgePolicy({
+    env: options.env,
+    projectDir: options.cwd,
+  });
+  const metadata = releaseAge
+    ? gateReleaseAge(
+        options.registry,
+        releaseAge,
+        candidates.map(({ pkg, current }) => ({ name: pkg, version: current })),
+      )
+    : options.registry;
   const packuments = new Map<string, { versions: string[]; latest?: string }>();
   await runPool([...uniquePackages], 16, async (name) => {
-    const doc = await options.registry.forPackage(name).packument(name);
+    const doc = await metadata.packument(name);
     const versions = Object.keys(doc.versions ?? {});
     const latest = doc.distTags?.["latest"];
     packuments.set(name, {

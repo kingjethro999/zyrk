@@ -13,6 +13,8 @@ export type DependencyPlanItem = {
     | "devDependencies"
     | "optionalDependencies"
     | "peerDependencies";
+  /** Workspace member whose manifest changes; absent outside workspaces. */
+  workspace?: string;
 };
 
 export type PackagePlanDiff = {
@@ -32,6 +34,8 @@ export type DependencyPlan = {
     updated: PackagePlanDiff[];
     removed: PackagePlanDiff[];
   };
+  /** Distinct name@version selections before and after. */
+  totals: { before: number; after: number };
 };
 
 type ManifestDecl = {
@@ -134,22 +138,45 @@ export function computePackagesPlan(
   return { added, updated, removed };
 }
 
+type Selection = { name: string; version: string };
+
+/** Distinct exact packages; peer contexts and importers repeat a selection. */
+export function countSelections(nodes: ReadonlyArray<Selection>): number {
+  return new Set(nodes.map((node) => `${node.name}@${node.version}`)).size;
+}
+
 /** Computes the combined direct manifest and resolved package diff. */
 export function computeDependencyPlan(options: {
-  originalManifest: ManifestDecl;
-  proposedManifest: ManifestDecl;
-  priorNodes?: ReadonlyArray<{ name: string; version: string }>;
-  resolvedNodes: ReadonlyArray<{ name: string; version: string }>;
+  manifests: ReadonlyArray<{
+    workspace?: string;
+    original: ManifestDecl;
+    proposed: ManifestDecl;
+  }>;
+  /** Both lists cover every platform variant, as the portable lock does. */
+  priorNodes: ReadonlyArray<Selection>;
+  resolvedNodes: ReadonlyArray<Selection>;
 }): DependencyPlan {
+  const direct: DependencyPlan["direct"] = {
+    added: [],
+    updated: [],
+    removed: [],
+  };
+  for (const { workspace, original, proposed } of options.manifests) {
+    const changes = computeDirectPlan(original, proposed);
+    for (const kind of ["added", "updated", "removed"] as const)
+      direct[kind].push(
+        ...changes[kind].map((item) =>
+          workspace === undefined ? item : { ...item, workspace },
+        ),
+      );
+  }
   return {
-    direct: computeDirectPlan(
-      options.originalManifest,
-      options.proposedManifest,
-    ),
-    packages: computePackagesPlan(
-      options.priorNodes ?? [],
-      options.resolvedNodes,
-    ),
+    direct,
+    packages: computePackagesPlan(options.priorNodes, options.resolvedNodes),
+    totals: {
+      before: countSelections(options.priorNodes),
+      after: countSelections(options.resolvedNodes),
+    },
   };
 }
 
@@ -188,20 +215,22 @@ export function renderPlanSummary(
     return lines.join("\n");
   }
 
+  const where = (item: DependencyPlanItem): string =>
+    dim(
+      `(${item.group}${item.workspace === undefined ? "" : ` in ${item.workspace}`})`,
+    );
   if (totalDirect > 0) {
     lines.push(bold("Direct dependencies:"));
     for (const item of plan.direct.added) {
-      lines.push(
-        `  ${green("+")} ${item.name}@${item.to} ${dim(`(${item.group})`)}`,
-      );
+      lines.push(`  ${green("+")} ${item.name}@${item.to} ${where(item)}`);
     }
     for (const item of plan.direct.updated) {
       lines.push(
-        `  ${yellow("~")} ${item.name}: ${dim(item.from ?? "")} -> ${bold(item.to ?? "")} ${dim(`(${item.group})`)}`,
+        `  ${yellow("~")} ${item.name}: ${dim(item.from ?? "")} -> ${bold(item.to ?? "")} ${where(item)}`,
       );
     }
     for (const item of plan.direct.removed) {
-      lines.push(`  ${red("-")} ${item.name} ${dim(`(${item.group})`)}`);
+      lines.push(`  ${red("-")} ${item.name} ${where(item)}`);
     }
     lines.push("");
   }

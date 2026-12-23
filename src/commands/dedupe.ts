@@ -1,5 +1,4 @@
 /** Collapse duplicate compatible versions within declared dependency ranges. */
-import * as path from "node:path";
 import { findProjectBoundary } from "../config/paths.ts";
 import { ZyrkError } from "../errors.ts";
 import type { RegistryClient } from "../fetch/registry.ts";
@@ -9,7 +8,8 @@ import {
   type InstallResult,
 } from "../install/run.ts";
 import { findWorkspaceRoot } from "../install/workspaces.ts";
-import { readLockfile } from "../lockfile/read.ts";
+import { countSelections } from "../install/plan.ts";
+import { lockedSelections } from "../install/selections.ts";
 import type { Store } from "../store/layout.ts";
 
 export type DedupeResult = {
@@ -65,8 +65,9 @@ export async function runDedupeCommand(
       { remedy: "Run `zyrk dedupe` inside a project directory." },
     );
   }
-  const existing = await readLockfile(path.join(boundary, "package-lock.json"));
-  const beforeNodes = Object.keys(existing?.doc.zyrk?.nodes ?? {}).length;
+  const countLocked = async (): Promise<number> =>
+    countSelections(await lockedSelections(boundary));
+  const beforeNodes = await countLocked();
 
   const isPreview = check || planOnly;
   const result = await installProject({
@@ -74,7 +75,7 @@ export async function runDedupeCommand(
     store: options.store,
     registry: options.registry,
     env: options.env,
-    mutation: { update: [] },
+    mutation: { update: [], dedupe: true },
     plan: isPreview,
     ignoreScripts,
     lockfileOnly,
@@ -84,7 +85,9 @@ export async function runDedupeCommand(
       : {}),
   });
 
-  const afterNodes = result.packages;
+  // Compare portable selections with portable selections: the install result
+  // counts only the variants this machine links.
+  const afterNodes = result.plan?.totals.after ?? (await countLocked());
   const removedDuplicates = Math.max(0, beforeNodes - afterNodes);
   return {
     exitCode: check && removedDuplicates > 0 ? 1 : 0,

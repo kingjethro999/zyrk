@@ -302,11 +302,11 @@ export async function retentionDetails(
   }
 }
 
-export async function inspectProject(
-  options: ProjectCommandOptions,
+/** Graph nodes reachable from what the active generation actually links. */
+export function installedNodes(
   state: State,
   extension: LoadedExtension,
-): Promise<number> {
+): Array<[string, LoadedExtension["nodes"][string]]> {
   const activeKeys = new Set<string>();
   const visit = (key: string): void => {
     if (activeKeys.has(key)) return;
@@ -318,9 +318,15 @@ export async function inspectProject(
     const key = extension.roots["."]?.[entry.name];
     if (key !== undefined) visit(key);
   }
-  const installed = Object.entries(extension.nodes).filter(([key]) =>
-    activeKeys.has(key),
-  );
+  return Object.entries(extension.nodes).filter(([key]) => activeKeys.has(key));
+}
+
+export async function inspectProject(
+  options: ProjectCommandOptions,
+  state: State,
+  extension: LoadedExtension,
+): Promise<number> {
+  const installed = installedNodes(state, extension);
   const details = await retentionDetails(options.env, state);
   const selected =
     options.command === "why"

@@ -19,6 +19,13 @@ export type StubVersion = {
   peerMeta?: Record<string, { optional?: boolean }>;
   bin?: string | Record<string, string>;
   scripts?: Record<string, string>;
+  os?: string[];
+  /**
+   * ISO publish time. When any version of a package sets one, the stub acts
+   * like npm: abbreviated metadata carries only `modified`, and the full
+   * document carries the per-version `time` map.
+   */
+  publishedAt?: string;
 };
 
 export type StubPackage = {
@@ -30,6 +37,8 @@ export type StubPackage = {
 export type StubRegistry = {
   url: string;
   origin: string;
+  /** Metadata requests served so far, e.g. `full:alpha`. */
+  metadataRequests: string[];
   close(): Promise<void>;
 };
 
@@ -54,6 +63,7 @@ export async function startStubRegistry(
               version: stub.version,
               ...(stub.bin === undefined ? {} : { bin: stub.bin }),
               ...(stub.scripts === undefined ? {} : { scripts: stub.scripts }),
+              ...(stub.os === undefined ? {} : { os: stub.os }),
               ...(stub.deps === undefined ? {} : { dependencies: stub.deps }),
               ...(stub.optionalDeps === undefined
                 ? {}
@@ -82,7 +92,8 @@ export async function startStubRegistry(
     }
   }
 
-  const documents = new Map<string, string>();
+  const documents = new Map<string, { abbreviated: string; full: string }>();
+  const metadataRequests: string[] = [];
   const server: Server = createServer((request, response) => {
     if (request.method !== "GET") {
       response.writeHead(405, { "content-type": "application/json" });
@@ -99,8 +110,12 @@ export async function startStubRegistry(
     const decoded = decodeURIComponent(pathname);
     for (const [name, doc] of documents) {
       if (decoded === `/${name}`) {
+        const kind = (request.headers.accept ?? "").includes("install-v1")
+          ? "abbreviated"
+          : "full";
+        metadataRequests.push(`${kind}:${name}`);
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(doc);
+        response.end(doc[kind]);
         return;
       }
     }
@@ -141,23 +156,40 @@ export async function startStubRegistry(
           ? {}
           : { peerDependenciesMeta: stub.peerMeta }),
         ...(stub.bin === undefined ? {} : { bin: stub.bin }),
+        ...(stub.os === undefined ? {} : { os: stub.os }),
       };
     }
     const sortedVersions = Object.keys(versions).sort();
     const latest = sortedVersions[sortedVersions.length - 1] ?? "0.0.0";
-    documents.set(
-      pkg.name,
-      JSON.stringify({
-        name: pkg.name,
-        "dist-tags": pkg.tags ?? { latest },
-        versions,
-      }),
+    const document = {
+      name: pkg.name,
+      "dist-tags": pkg.tags ?? { latest },
+      versions,
+    };
+    const time = Object.fromEntries(
+      pkg.versions.flatMap((stub) =>
+        stub.publishedAt === undefined
+          ? []
+          : [[stub.version, stub.publishedAt]],
+      ),
     );
+    const modified = Object.values(time).sort().at(-1);
+    documents.set(pkg.name, {
+      abbreviated: JSON.stringify({
+        ...document,
+        ...(modified === undefined ? {} : { modified }),
+      }),
+      full: JSON.stringify({
+        ...document,
+        ...(modified === undefined ? {} : { time: { ...time, modified } }),
+      }),
+    });
   }
 
   return {
     url: origin,
     origin,
+    metadataRequests,
     close: () =>
       new Promise<void>((resolveClose, rejectClose) => {
         server.close((error) => {

@@ -75,8 +75,12 @@ describe("renderPlanSummary", () => {
   it("states plainly when nothing changes and emits no color escapes", () => {
     const text = renderPlanSummary(
       computeDependencyPlan({
-        originalManifest: { dependencies: { alpha: "1.0.0" } },
-        proposedManifest: { dependencies: { alpha: "1.0.0" } },
+        manifests: [
+          {
+            original: { dependencies: { alpha: "1.0.0" } },
+            proposed: { dependencies: { alpha: "1.0.0" } },
+          },
+        ],
         priorNodes: [{ name: "alpha", version: "1.0.0" }],
         resolvedNodes: [{ name: "alpha", version: "1.0.0" }],
       }),
