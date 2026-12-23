@@ -22,9 +22,11 @@ build and `zyrk run start` to serve that build locally.
 
 Create a Vercel project from this repository and set its **Root Directory** to
 `web`. Vercel reads the install and build commands from `vercel.json`. The
-install command runs this checkout's `install.sh`, which installs the latest
-zyrk GitHub release (SHA-256 checked) — never an npm-pinned older build — then
-installs the site graph with `zyrk install --frozen-lockfile`. The build runs
+install command fetches `install.sh` from GitHub over HTTPS (a container
+scoped to `web/` may not expose the repository parent directory), which
+installs the latest zyrk GitHub release (SHA-256 checked) — never an
+npm-pinned older build — then installs the site graph with
+`zyrk install --frozen-lockfile`. The build runs
 the project's `zyrk run build` script.
 
 Two configuration facts keep headless deploys working. First, build approvals
