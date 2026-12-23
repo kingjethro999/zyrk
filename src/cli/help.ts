@@ -18,6 +18,7 @@ export const NATIVE_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ["create", "Scaffold from a create-* starter package."],
   ["next", "Explicitly configure Next Turbopack: next --turbopack."],
   ["list, why", "Show the installed graph / why a dependency is selected."],
+  ["licenses", "Report declared licenses of installed packages."],
   ["workspaces", "List discovered workspace packages and local dependencies."],
   ["doctor", "Diagnose filesystem, links, policy, install-state issues."],
   ["approve-builds, rebuild", "Review script permissions / rebuild."],
@@ -55,6 +56,7 @@ export const IMPLEMENTED_COMMANDS = new Set([
   "exec",
   "list",
   "why",
+  "licenses",
   "workspaces",
   "doctor",
   "repair",
@@ -126,7 +128,9 @@ Examples:
   zyrk install
   zyrk install --frozen-lockfile
   zyrk install prettier -D
-  zyrk install --plan`,
+  zyrk install --plan
+
+Set "zyrk": { "minimumReleaseAge": "3d" } in the root package.json to keep newer releases out of dependency selection.`,
   i: `Usage: zyrk i [package[@version] ...] [options]
 
 Alias for zyrk install. See zyrk install --help for supported options and examples.`,
@@ -219,6 +223,13 @@ Show the installed project dependency graph. Use --json for machine-readable out
   why: `Usage: zyrk why [--workspace <name-or-path> | --filter <pattern> | --recursive] <package> [--json]
 
 Show the selected installed instances for a package. Use --json for machine-readable output.`,
+  licenses: `Usage: zyrk licenses [--workspace <name-or-path> | --filter <pattern> | --recursive] [--json]
+
+Group installed packages by the license their package.json declares, reading verified local sources without network access. Packages declaring none are listed as UNKNOWN. License texts are not inspected.
+
+Examples:
+  zyrk licenses
+  zyrk licenses --json`,
   workspaces: `Usage: zyrk workspaces [list] [--json]
 
 List discovered workspace packages with version, relative path, local workspace dependencies, and script count.

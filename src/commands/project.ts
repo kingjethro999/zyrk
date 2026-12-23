@@ -15,6 +15,7 @@ import {
 } from "../install/workspaces.ts";
 import { PROJECT_STATE_DIR } from "../project/projection.ts";
 import { acquireLock } from "../util/locks.ts";
+import { reportLicenses } from "./licenses.ts";
 import { prepareProjectExecution, runLeasedSession } from "./project-exec.ts";
 import {
   doctor,
@@ -297,6 +298,8 @@ export async function runProjectCommand(
     const { state, extension } = await load(project);
     if (options.command === "list" || options.command === "why")
       return await inspectProject(options, state, extension);
+    if (options.command === "licenses")
+      return await reportLicenses(options, state, extension);
     if (!executing) throw fail("ZYRK_USAGE", "Unknown project command.");
     const prepared = await prepareProjectExecution(
       options,

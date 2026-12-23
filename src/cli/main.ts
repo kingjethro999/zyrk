@@ -290,6 +290,7 @@ export async function runCli(options: RunCliOptions): Promise<number> {
       parsed.command === "exec" ||
       parsed.command === "list" ||
       parsed.command === "why" ||
+      parsed.command === "licenses" ||
       parsed.command === "doctor")
   )
     return handleProject(parsed.command, parsed, options, emit);
