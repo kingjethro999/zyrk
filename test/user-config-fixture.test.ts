@@ -2,6 +2,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { resolveConfigFile } from "../src/config/paths.ts";
 import { approveCandidate } from "../src/install/private.ts";
 import { pathExists } from "../src/util/fsx.ts";
 import { isolateUserConfig } from "./helpers/user-config.ts";
@@ -24,7 +25,11 @@ afterEach(async () => {
 });
 it("writes and enforces the mandatory policy at the macOS home location", async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "zyrk-darwin-policy-"));
-  const file = await isolateUserConfig(root);
+  await isolateUserConfig(root);
+  // Exercise Darwin's default mapping: an explicit XDG_CONFIG_HOME is
+  // honored on every platform, so clear it for this assertion.
+  vi.stubEnv("XDG_CONFIG_HOME", "");
+  const file = resolveConfigFile();
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, JSON.stringify({ scripts: { deny: ["builder"] } }));
   await expect(

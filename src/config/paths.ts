@@ -50,9 +50,18 @@ export function platformPaths(
   }
   if (platform === "darwin") {
     const support = path.join(home, "Library", "Application Support");
+    // Explicit XDG locations win on macOS too, matching the Linux branch:
+    // ignoring them makes user policy invisible to anyone who configures
+    // zyrk through the environment (and breaks isolated test homes).
+    const xdg = (key: string): string => {
+      const raw = env[key];
+      return raw !== undefined && raw !== "" && path.isAbsolute(raw)
+        ? raw
+        : support;
+    };
     return {
-      storeRoot: path.join(support, "zyrk", "store", "v1"),
-      configFile: path.join(support, "zyrk", "config.json"),
+      storeRoot: path.join(xdg("XDG_DATA_HOME"), "zyrk", "store", "v1"),
+      configFile: path.join(xdg("XDG_CONFIG_HOME"), "zyrk", "config.json"),
     };
   }
   const dataRaw = env["XDG_DATA_HOME"];

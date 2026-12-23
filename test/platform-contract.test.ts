@@ -32,6 +32,15 @@ it("selects platform-specific per-user store and configuration paths", () => {
       paths.storeRoot,
     );
   }
+  const xdgConfig = path.resolve("xdg config");
+  const xdgData = path.resolve("xdg data");
+  const darwin = platformPaths(
+    { XDG_CONFIG_HOME: xdgConfig, XDG_DATA_HOME: xdgData },
+    "darwin",
+    home,
+  );
+  expect(darwin.configFile).toBe(path.join(xdgConfig, "zyrk", "config.json"));
+  expect(darwin.storeRoot).toBe(path.join(xdgData, "zyrk", "store", "v1"));
 });
 it("runs CLI help/version and rejects global requests before store access", async () => {
   const bin = path.resolve("bin/zyrk.js");
