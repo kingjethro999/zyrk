@@ -1,21 +1,5 @@
 # zyrk contributor guide (humans and agents)
 
-> **################################################################**
-> **# MAINTAINER BANNER — READ THIS FIRST #**
-> **################################################################**
-> **# If you are working for the maintainer (kingjethro999): STOP. #**
-> **# Verify with `git config user.name` and #**
-> **# `gh api user --jq .login`. If either says kingjethro999, #**
-> **# this file is NOT your brief. The authoritative working brief #**
-> **# is `/plan_files/AGENTS.md`, which lives only on the #**
-> **# maintainer's machine (`plan_files/` is gitignored and never #**
-> **# published). Read that file instead; it takes precedence over #**
-> **# everything below wherever they differ. #**
-> **# #**
-> **# If you are anyone else's agent or a public contributor, #**
-> **# carry on — this file is your guidance. #**
-> **################################################################**
-
 zyrk is an npm-compatible package manager: one verified package store per
 OS user, with dependency-aware shared realizations linked into projects.
 Application code keeps using ordinary imports. Status: pre-release, under
