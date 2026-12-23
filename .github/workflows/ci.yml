@@ -11,12 +11,13 @@ jobs:
   verify:
     # Sharded: macOS runners cancel jobs at 15 minutes and the full gate
     # outgrew that budget. Every test still runs on both operating systems,
-    # split across two legs by file.
+    # split across four legs by file (two shards left the macOS leg carrying
+    # the heaviest suites still over the cap).
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -32,7 +33,7 @@ jobs:
         if: matrix.shard == 1
       - run: zyrk run typecheck
       - run: zyrk run build
-      - run: ./node_modules/.bin/vitest run --shard=${{ matrix.shard }}/2
+      - run: ./node_modules/.bin/vitest run --shard=${{ matrix.shard }}/4
 
   windows-contract:
     runs-on: windows-latest
