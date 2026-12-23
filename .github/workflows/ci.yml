@@ -57,6 +57,7 @@ jobs:
         with:
           node-version: "24"
       - run: sh ../install.sh && zyrk install --frozen-lockfile
+      - run: npx next typegen
       - run: npx tsc --noEmit
       # eslint-config-next@16.5.3 omits next from its declared dependencies.
       - run: npm run lint
