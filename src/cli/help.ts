@@ -130,7 +130,8 @@ Examples:
   zyrk install prettier -D
   zyrk install --plan
 
-Set "zyrk": { "minimumReleaseAge": "3d" } in the root package.json to keep newer releases out of dependency selection.`,
+Set "zyrk": { "minimumReleaseAge": "3d" } in the root package.json to keep newer releases out of dependency selection.
+Set "zyrk": { "peerDependencyRules": { "allowedVersions": { "eslint-plugin-react>eslint": "10" } } } to waive expected peer mismatches (also supports allowAny and ignoreMissing).`,
   i: `Usage: zyrk i [package[@version] ...] [options]
 
 Alias for zyrk install. See zyrk install --help for supported options and examples.`,
@@ -200,21 +201,32 @@ Examples:
 Import supported selections from package-lock.json and install the graph.
 
 Example: zyrk import --from npm`,
-  run: `Usage: zyrk run [--workspace <name-or-path> | --filter <pattern> | --recursive] [--parallel] <script> [-- <args...>]
+  run: `Usage: zyrk run [--workspace <name-or-path> | --filter <pattern> | --filter-prod <pattern> | --recursive] [options] <script> [-- <args...>]
        zyrk <script> [args...]
 
 Run a declared package script with local executable paths. The script runs in its package directory.
-Filters support exact names/paths, globs (e.g. @ws/*), dependency closures (app...), dependent closures (...core), and negation (!legacy).
+Filters support exact names/paths, globs (e.g. @ws/*), directory selectors ({packages/*}), dependency closures (app...), dependent closures (...core), exclude-self (^), git change selectors ([origin/main]), and negation (!legacy).
+
+Workspace scheduling options:
+  --parallel                 Run selected workspaces in parallel (topological order by default)
+  -j, --workspace-concurrency <n>
+                             Maximum concurrent workspace tasks
+  --no-topological           Ignore local dependency order when scheduling
+  --if-present               Skip workspaces that do not declare the script
+  --no-bail                  Continue running independent workspaces after a failure
+  --aggregate-output         Buffer each workspace's output until it finishes
+  --dry-run                  Print the execution waves without running scripts
 
 Examples:
   zyrk run build
   zyrk dev
   zyrk run --workspace web dev
-  zyrk run --filter "@ws/*" --parallel test
-  zyrk run --filter "app..." build`,
-  exec: `Usage: zyrk exec [--workspace <name-or-path> | --filter <pattern> | --recursive] [--parallel] <executable> [args...]
+  zyrk run --filter "@ws/*" --parallel --aggregate-output test
+  zyrk run --filter "app..." -j 4 --if-present build`,
+  exec: `Usage: zyrk exec [--workspace <name-or-path> | --filter <pattern> | --filter-prod <pattern> | --recursive] [options] <executable> [args...]
 
 Run an executable already installed in the project. This command never fetches packages.
+Supports the same workspace scheduling options as zyrk run (--parallel, -j, --no-topological, --no-bail, --aggregate-output, --dry-run).
 
 Example: zyrk exec tsc --noEmit`,
   list: `Usage: zyrk list [--workspace <name-or-path> | --filter <pattern> | --recursive] [--json]
