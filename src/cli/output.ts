@@ -15,9 +15,19 @@ export type CliOutput = {
 
 export function installCompletion(
   readiness: InstallResult["readiness"],
+  stats?: { packages?: number; reused?: number },
 ): InstallCompletion {
   switch (readiness) {
     case "ready":
+      if (stats?.packages !== undefined) {
+        const noun = stats.packages === 1 ? "package" : "packages";
+        const reused =
+          stats.reused !== undefined ? ` (${stats.reused} reused)` : "";
+        return {
+          title: `Installed ${stats.packages} ${noun}${reused}`,
+          detail: "Verified shared store · standard node_modules",
+        };
+      }
       return {
         title: "Installed from the verified shared store.",
         detail: "Your project still uses node_modules and normal imports.",

@@ -1,7 +1,8 @@
 /** Report outdated direct dependencies without modifying project files. */
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
-import { maxSatisfying } from "semver";
+import { diff as semverDiff, maxSatisfying } from "semver";
+import { createPalette, renderTable } from "../cli/terminal.ts";
 import { findProjectBoundary } from "../config/paths.ts";
 import { ZyrkError } from "../errors.ts";
 import type { RegistryClient } from "../fetch/registry.ts";
@@ -35,6 +36,7 @@ export type OutdatedOptions = {
   env: NodeJS.ProcessEnv;
   registry: RegistryClient;
   json?: boolean;
+  isTTY?: boolean;
   stdout: { write(chunk: string): unknown };
 };
 
@@ -305,30 +307,40 @@ export async function runOutdatedCommand(
     const headers = multi
       ? ["Package", "Current", "Wanted", "Latest", "Type", "Workspace"]
       : ["Package", "Current", "Wanted", "Latest", "Type"];
-    const rows = outdated.map((item) =>
-      multi
-        ? [
-            item.package,
-            item.current,
-            item.wanted,
-            item.latest,
-            item.type,
-            item.workspace ?? ".",
-          ]
-        : [item.package, item.current, item.wanted, item.latest, item.type],
-    );
-    const widths = headers.map((header, idx) =>
-      Math.max(header.length, ...rows.map((row) => row[idx]!.length)),
-    );
-    const formatRow = (row: readonly string[]) =>
-      row
-        .map((cell, idx) =>
-          idx === row.length - 1 ? cell : cell.padEnd(widths[idx]!),
-        )
-        .join("  ");
-    options.stdout.write(
-      `${[formatRow(headers), ...rows.map(formatRow)].join("\n")}\n`,
-    );
+    const style = {
+      isTTY: options.isTTY === true,
+      color: options.env.NO_COLOR === undefined && options.env.TERM !== "dumb",
+    };
+    const colorLatest = (current: string, latest: string): string => {
+      if (!style.isTTY || !style.color) return latest;
+      const palette = createPalette(style);
+      const change = semverDiff(current, latest);
+      if (change === "major" || change === "premajor")
+        return palette.red(latest);
+      if (change === "minor" || change === "preminor")
+        return palette.yellow(latest);
+      if (
+        change === "patch" ||
+        change === "prepatch" ||
+        change === "prerelease"
+      )
+        return palette.green(latest);
+      return latest;
+    };
+    const palette = createPalette(style);
+    const rows = outdated.map((item) => {
+      const base = [
+        style.isTTY && style.color
+          ? palette.magenta(palette.bold(item.package))
+          : item.package,
+        palette.dim(item.current),
+        palette.cyan(item.wanted),
+        colorLatest(item.current, item.latest),
+        palette.dim(item.type),
+      ];
+      return multi ? [...base, palette.dim(item.workspace ?? ".")] : base;
+    });
+    options.stdout.write(renderTable(headers, rows, style));
   }
 
   return failOnOutdated && outdated.length > 0 ? 1 : 0;

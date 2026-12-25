@@ -54,7 +54,12 @@ import { DELEGATED_COMMAND_NAMES } from "./npm-delegate.ts";
 import { type CliOutput, fail, installCompletion, ok } from "./output.ts";
 import type { ParsedArgs } from "./parse.ts";
 import { createInstallProgress } from "./progress.ts";
-import { renderCommandOutput } from "./terminal.ts";
+import {
+  createPalette,
+  renderCommandOutput,
+  renderInstallWarnings,
+  renderTable,
+} from "./terminal.ts";
 
 export type ToolEnvironment = {
   store: Store;
@@ -463,27 +468,43 @@ export async function handleInstall(
         : {}),
       ...tools,
     });
-    progress.close(installCompletion(result.readiness));
+    progress.close(
+      installCompletion(result.readiness, {
+        packages: result.packages,
+        reused: result.reused,
+      }),
+    );
     if (parsed.json)
       return emit({
         exitCode: 0,
         stdout: `${JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, status: "ok", ...result })}\n`,
         stderr: "",
       });
-    const planColor =
-      options.stdout.isTTY === true &&
-      options.env.NO_COLOR === undefined &&
-      options.env.TERM !== "dumb";
+    const colorEnabled =
+      options.env.NO_COLOR === undefined && options.env.TERM !== "dumb";
+    const planColor = options.stdout.isTTY === true && colorEnabled;
+    const stderrStyle = {
+      isTTY: options.stderr.isTTY === true,
+      color: colorEnabled,
+    };
+    const bothTTY =
+      options.stderr.isTTY === true && options.stdout.isTTY === true;
     const summary =
       result.readiness === "plan" && result.plan !== undefined
         ? renderPlanSummary(result.plan, { color: planColor })
         : result.readiness === "lockfile-only"
           ? "Lockfile written; dependencies were not installed.\n"
-          : `Installed ${result.packages} packages using shared storage (${result.reused} realizations reused); ${result.readiness}.\n`;
+          : bothTTY
+            ? ""
+            : `Installed ${result.packages} packages using shared storage (${result.reused} realizations reused); ${result.readiness}.\n`;
     return emit({
       exitCode: 0,
       stdout: summary,
-      stderr: result.warnings.map((w) => `zyrk: ${w}\n`).join(""),
+      stderr: renderInstallWarnings(
+        result.warnings,
+        result.unmetPeers,
+        stderrStyle,
+      ),
     });
   } catch (error) {
     progress.close();
@@ -620,7 +641,12 @@ export async function handleDependency(
           }
         : {}),
     });
-    progress.close(installCompletion(result.readiness));
+    progress.close(
+      installCompletion(result.readiness, {
+        packages: result.packages,
+        reused: result.reused,
+      }),
+    );
     if (parsed.json) {
       return emit({
         exitCode: 0,
@@ -628,18 +654,29 @@ export async function handleDependency(
         stderr: "",
       });
     }
-    const planColor =
-      options.stdout.isTTY === true &&
-      options.env.NO_COLOR === undefined &&
-      options.env.TERM !== "dumb";
+    const colorEnabled =
+      options.env.NO_COLOR === undefined && options.env.TERM !== "dumb";
+    const planColor = options.stdout.isTTY === true && colorEnabled;
+    const stderrStyle = {
+      isTTY: options.stderr.isTTY === true,
+      color: colorEnabled,
+    };
+    const bothTTY =
+      options.stderr.isTTY === true && options.stdout.isTTY === true;
     const summary =
       result.readiness === "plan" && result.plan !== undefined
         ? renderPlanSummary(result.plan, { color: planColor })
-        : `Dependency command ${command} completed: ${result.packages} packages, ${result.reused} realizations reused; ${result.readiness}.\n`;
+        : bothTTY
+          ? ""
+          : `Dependency command ${command} completed: ${result.packages} packages, ${result.reused} realizations reused; ${result.readiness}.\n`;
     return emit({
       exitCode: 0,
       stdout: summary,
-      stderr: result.warnings.map((w) => `zyrk: ${w}\n`).join(""),
+      stderr: renderInstallWarnings(
+        result.warnings,
+        result.unmetPeers,
+        stderrStyle,
+      ),
     });
   } catch (error) {
     progress.close();
@@ -758,23 +795,52 @@ export async function handleWorkspaces(
     if (workspaces.length === 0) {
       return emit(ok("No workspace packages discovered.\n", parsed));
     }
+    const catalogParts =
+      catalogSummary !== undefined
+        ? [
+            ...(catalogSummary.default > 0
+              ? [`default: ${catalogSummary.default}`]
+              : []),
+            ...Object.entries(catalogSummary.named).map(
+              ([k, count]) => `${k}: ${count}`,
+            ),
+          ]
+        : [];
+    if (options.stdout.isTTY === true) {
+      const style = {
+        isTTY: true,
+        color:
+          options.env.NO_COLOR === undefined && options.env.TERM !== "dumb",
+      };
+      const palette = createPalette(style);
+      const rows = workspaces.map((ws) => [
+        palette.magenta(ws.name),
+        palette.dim(ws.version),
+        palette.dim(ws.path),
+        ws.localDependencies.length
+          ? palette.cyan(`→ ${ws.localDependencies.join(", ")}`)
+          : palette.dim("—"),
+        String(ws.scripts),
+      ]);
+      let out = renderTable(
+        ["Package", "Version", "Path", "Workspace Deps", "Scripts"],
+        rows,
+        style,
+      );
+      if (catalogParts.length > 0) {
+        out += `${palette.dim(`Catalogs: ${catalogParts.join(", ")}`)}\n`;
+      }
+      options.stdout.write(out);
+      return 0;
+    }
     const lines = workspaces.map((ws) => {
       const deps = ws.localDependencies.length
         ? `deps: ${ws.localDependencies.join(", ")}`
         : "deps: none";
       return `${ws.name}@${ws.version}  (${ws.path})  ${deps}  scripts: ${ws.scripts}`;
     });
-    if (catalogSummary !== undefined) {
-      const namedParts = Object.entries(catalogSummary.named).map(
-        ([k, count]) => `${k}: ${count}`,
-      );
-      const parts = [
-        ...(catalogSummary.default > 0
-          ? [`default: ${catalogSummary.default}`]
-          : []),
-        ...namedParts,
-      ];
-      if (parts.length > 0) lines.push(`catalogs: ${parts.join(", ")}`);
+    if (catalogParts.length > 0) {
+      lines.push(`catalogs: ${catalogParts.join(", ")}`);
     }
     return emit(ok(`${lines.join("\n")}\n`, parsed));
   } catch (error) {
@@ -800,6 +866,7 @@ export async function handleOutdated(
       env: options.env,
       registry,
       json: parsed.json,
+      isTTY: options.stdout.isTTY === true,
       stdout: options.stdout,
     });
   } catch (error) {
@@ -833,7 +900,9 @@ export async function handleDedupe(
     progress.close(
       result.check || result.planOnly
         ? undefined
-        : installCompletion(result.readiness),
+        : installCompletion(result.readiness, {
+            packages: result.afterNodes,
+          }),
     );
     if (parsed.json) {
       return emit({
@@ -842,17 +911,27 @@ export async function handleDedupe(
         stderr: "",
       });
     }
+    const colorEnabled =
+      options.env.NO_COLOR === undefined && options.env.TERM !== "dumb";
+    const stderrStyle = {
+      isTTY: options.stderr.isTTY === true,
+      color: colorEnabled,
+    };
+    const bothTTY =
+      options.stderr.isTTY === true && options.stdout.isTTY === true;
     const line = result.check
       ? result.removedDuplicates > 0
         ? `Dedupe check: ${result.removedDuplicates} duplicate node(s) can be collapsed (${result.beforeNodes} -> ${result.afterNodes}).\n`
         : `Dedupe check: no collapsible duplicates (${result.beforeNodes} nodes).\n`
       : result.planOnly
         ? `Dedupe plan: ${result.beforeNodes} -> ${result.afterNodes} nodes (${result.removedDuplicates} duplicate(s) collapsible).\n`
-        : `Dedupe complete: ${result.beforeNodes} -> ${result.afterNodes} nodes (${result.removedDuplicates} duplicate(s) removed).\n`;
+        : bothTTY
+          ? ""
+          : `Dedupe complete: ${result.beforeNodes} -> ${result.afterNodes} nodes (${result.removedDuplicates} duplicate(s) removed).\n`;
     return emit({
       exitCode: result.exitCode,
       stdout: line,
-      stderr: result.warnings.map((w) => `zyrk: ${w}\n`).join(""),
+      stderr: renderInstallWarnings(result.warnings, undefined, stderrStyle),
     });
   } catch (error) {
     progress.close();

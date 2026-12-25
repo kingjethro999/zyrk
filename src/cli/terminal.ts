@@ -1,4 +1,167 @@
+import { renderPeerIssues } from "../install/peer-rules.ts";
+import type { UnmetPeer } from "../resolve/resolver.ts";
+
 export type TerminalStyle = { isTTY?: boolean; color?: boolean };
+
+export type Palette = {
+  bold: (value: string) => string;
+  dim: (value: string) => string;
+  red: (value: string) => string;
+  green: (value: string) => string;
+  yellow: (value: string) => string;
+  blue: (value: string) => string;
+  magenta: (value: string) => string;
+  cyan: (value: string) => string;
+  gray: (value: string) => string;
+};
+
+/** Create ANSI SGR stylers that degrade to identity when non-TTY or NO_COLOR. */
+export function createPalette(style: TerminalStyle = {}): Palette {
+  const wrap = (code: number) => (value: string) =>
+    style.isTTY && style.color !== false
+      ? `\u001b[${code}m${value}\u001b[0m`
+      : value;
+  return {
+    bold: wrap(1),
+    dim: wrap(2),
+    red: wrap(31),
+    green: wrap(32),
+    yellow: wrap(33),
+    blue: wrap(34),
+    magenta: wrap(35),
+    cyan: wrap(36),
+    gray: wrap(90),
+  };
+}
+
+/** Human-friendly elapsed duration matching pnpm/Bun style. */
+export function prettyMs(ms: number): string {
+  const safe = Math.max(0, ms);
+  if (safe < 1000) return `${Math.round(safe)}ms`;
+  if (safe < 60_000) return `${(safe / 1000).toFixed(1)}s`;
+  const totalSeconds = Math.round(safe / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+}
+
+/** Human-friendly binary byte count. */
+export function prettyBytes(bytes: number): string {
+  const safe = Math.max(0, bytes);
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KiB`;
+  if (safe < 1024 * 1024 * 1024)
+    return `${(safe / (1024 * 1024)).toFixed(2)} MiB`;
+  return `${(safe / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+}
+
+const ANSI_SGR_RE = /\u001b\[[0-9;]*m/g;
+
+/** Visible column count ignoring ANSI SGR color sequences. */
+export function visibleWidth(text: string): number {
+  return text.replace(ANSI_SGR_RE, "").length;
+}
+
+/**
+ * Sanitize one line from a child script so it can preserve safe SGR colors
+ * while blocking OSC title spoofing, cursor movement, clear-screen CSI, and
+ * raw C0/C1 control characters.
+ */
+export function sanitizeScriptLine(line: string): string {
+  return (
+    line
+      // Drop OSC sequences (BEL or ST terminated).
+      .replace(/\u001b\][\s\S]*?(?:\u0007|\u001b\\)/g, "")
+      // Drop non-SGR CSI sequences (keep SGR ending in `m`).
+      .replace(/\u001b\[[0-?]*[ -/]*[@-ln-~]/g, "")
+      // Drop remaining two-char ESC sequences not starting SGR `[`.
+      .replace(/\u001b(?!\[[0-9;]*m)[@-Z\\-_]/g, "")
+      // Drop remaining C0/C1 controls except TAB (0x09) and ESC (0x1b, kept for SGR).
+      .replace(/[\x00-\x08\x0a-\x1a\x1c-\x1f\x7f-\x9f]/g, "")
+      // Strip any stray lone ESC not followed by `[<digits/semicolons>m`.
+      .replace(/\u001b(?!\[[0-9;]*m)/g, "")
+  );
+}
+
+/** Render an aligned table using ANSI-aware column widths. */
+export function renderTable(
+  headers: readonly string[],
+  rows: readonly (readonly string[])[],
+  style: TerminalStyle = {},
+): string {
+  if (headers.length === 0) return "";
+  const widths = headers.map((header, idx) =>
+    Math.max(
+      visibleWidth(header),
+      ...rows.map((row) => visibleWidth(row[idx] ?? "")),
+    ),
+  );
+  const padCell = (cell: string, width: number, isLast: boolean) => {
+    if (isLast) return cell;
+    const gap = Math.max(0, width - visibleWidth(cell));
+    return `${cell}${" ".repeat(gap)}`;
+  };
+  const palette = createPalette(style);
+  const headerLine = headers
+    .map((header, idx) =>
+      padCell(
+        style.isTTY ? palette.bold(header) : header,
+        widths[idx]!,
+        idx === headers.length - 1,
+      ),
+    )
+    .join("  ");
+  const lines: string[] = [headerLine];
+  if (style.isTTY) {
+    lines.push(palette.dim(widths.map((w) => "─".repeat(w)).join("  ")));
+  }
+  for (const row of rows) {
+    lines.push(
+      headers
+        .map((_h, idx) =>
+          padCell(row[idx] ?? "", widths[idx]!, idx === headers.length - 1),
+        )
+        .join("  "),
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+const RAW_PEER_SUMMARY_RE =
+  /^\d+ unmet peer dependenc(?:y|ies), installed as npm would:/;
+const PLATFORM_SKIP_INFO_RE =
+  /^Skipped \d+ platform-specific optional dependencies/;
+
+/**
+ * Render install/dependency warnings for stderr. Plain redirected output stays
+ * byte-for-byte compatible (`zyrk: <warning>`), while interactive TTY output
+ * upgrades warnings to `! WARN` badges, dims expected platform skips, and
+ * replaces the wrapped peer line with the grouped pnpm-style peer tree.
+ */
+export function renderInstallWarnings(
+  warnings: readonly string[],
+  unmetPeers: readonly UnmetPeer[] | undefined,
+  style: TerminalStyle = {},
+): string {
+  if (!style.isTTY) return warnings.map((w) => `zyrk: ${w}\n`).join("");
+  const palette = createPalette(style);
+  const hasStructuredPeers = unmetPeers !== undefined && unmetPeers.length > 0;
+  const lines: string[] = [];
+  for (const warning of warnings) {
+    if (hasStructuredPeers && RAW_PEER_SUMMARY_RE.test(warning)) continue;
+    const text = clean(warning);
+    if (PLATFORM_SKIP_INFO_RE.test(text)) {
+      lines.push(palette.dim(`· ${text}`));
+    } else {
+      lines.push(`${palette.yellow("! WARN")}  ${text}`);
+    }
+  }
+  let output = lines.length > 0 ? `${lines.join("\n")}\n` : "";
+  if (hasStructuredPeers) {
+    output += renderPeerIssues(unmetPeers, style);
+  }
+  return output;
+}
 
 export type HumanSummary = {
   tone: "success" | "attention" | "failure" | "status";
