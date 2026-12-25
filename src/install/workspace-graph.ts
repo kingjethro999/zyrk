@@ -10,7 +10,12 @@ import type {
   MetadataProvider,
   ResolvedOccurrence,
   RuntimePlatform,
+  UnmetPeer,
 } from "../resolve/resolver.ts";
+import {
+  isPeerAllowedByRules,
+  type PeerDependencyRules,
+} from "./peer-rules.ts";
 import { currentPlatform } from "../resolve/resolver.ts";
 import {
   workspaceOverrides,
@@ -66,6 +71,7 @@ export type WorkspaceGraph = {
   nodes: WorkspaceNode[];
   importers: Record<string, string>;
   omissions: Array<{ name: string; parent: string; reason: "platform" }>;
+  unmetPeers?: UnmetPeer[];
 };
 const fail = (reason: string): never => {
   throw new ZyrkError(
@@ -86,6 +92,7 @@ async function resolveWorkspaceGraphPass(
     fresh?: ReadonlySet<string>;
     platform?: RuntimePlatform;
     preservePlatformVariants?: boolean;
+    peerDependencyRules?: PeerDependencyRules;
     maxNodes?: number;
     maxDepth?: number;
     deadlineMs?: number;
@@ -99,6 +106,7 @@ async function resolveWorkspaceGraphPass(
     manifests = new Map<string, WorkspaceManifest | PackumentVersion>(),
     chains = new Map<string, string[]>();
   const metadata = new Map<string, Promise<Packument>>();
+  const unmetByNode = new Map<string, Map<string, UnmetPeer>>();
   const platform = options.platform ?? currentPlatform(),
     expires = Date.now() + (options.deadlineMs ?? 30000);
   const check = (depth = 0) => {
@@ -447,12 +455,29 @@ async function resolveWorkspaceGraphPass(
           if (
             !["*", "^", "~"].includes(requested) &&
             !satisfies(selected.version, requested)
-          )
-            throw new ZyrkError(
-              "ZYRK_PEER_CONFLICT",
-              `Workspace peer ${name} required by ${node.name} conflicts with its consumer.`,
-              { remedy: "Align the consumer and package peer requirements." },
-            );
+          ) {
+            const candidate: UnmetPeer = {
+              peer: name,
+              range,
+              found: selected.version,
+              requiredBy: `${node.name}@${node.version}`,
+            };
+            if (isPeerAllowedByRules(candidate, options.peerDependencyRules)) {
+              unmetByNode.get(node.key)?.delete(name);
+            } else if ((chains.get(node.key)?.length ?? 0) <= 1) {
+              throw new ZyrkError(
+                "ZYRK_PEER_CONFLICT",
+                `Workspace peer ${name} required by ${node.name} conflicts with its consumer.`,
+                { remedy: "Align the consumer and package peer requirements." },
+              );
+            } else {
+              let perNode = unmetByNode.get(node.key);
+              if (!perNode) unmetByNode.set(node.key, (perNode = new Map()));
+              perNode.set(name, candidate);
+            }
+          } else {
+            unmetByNode.get(node.key)?.delete(name);
+          }
         } else if (!optional)
           target = (await build(
             node,
@@ -484,6 +509,24 @@ async function resolveWorkspaceGraphPass(
       graph.omissions = graph.omissions.filter((item) =>
         reachable.has(item.parent),
       );
+      const unmetPeers = [...reachable]
+        .flatMap((key) => [...(unmetByNode.get(key)?.values() ?? [])])
+        .sort((a, b) =>
+          a.peer < b.peer
+            ? -1
+            : a.peer > b.peer
+              ? 1
+              : a.requiredBy < b.requiredBy
+                ? -1
+                : a.requiredBy > b.requiredBy
+                  ? 1
+                  : a.range < b.range
+                    ? -1
+                    : a.range > b.range
+                      ? 1
+                      : 0,
+        );
+      if (unmetPeers.length > 0) graph.unmetPeers = unmetPeers;
       graph.nodes = graph.nodes
         .filter((node) => reachable.has(node.key))
         .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));

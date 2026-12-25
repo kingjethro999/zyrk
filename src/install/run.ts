@@ -52,7 +52,9 @@ import { createGraphDoc, graphHash } from "../store/graph.ts";
 import {
   resolveRequirements,
   type FinalizedGraph,
+  type UnmetPeer,
 } from "../resolve/resolver.ts";
+import { filterUnmetPeers, parsePeerDependencyRules } from "./peer-rules.ts";
 import {
   gateReleaseAge,
   type ReleaseTimesProvider,
@@ -162,6 +164,7 @@ export type InstallResult = {
   packages: number;
   reused: number;
   warnings: string[];
+  unmetPeers?: UnmetPeer[];
   generationId?: string;
   candidateDigest?: string;
   builds?: BuildCandidate[];
@@ -259,6 +262,7 @@ async function readManifest(
             "audit",
             "patches",
             "mutablePackages",
+            "peerDependencyRules",
             ...RELEASE_AGE_KEYS,
           ].includes(key),
       ) ||
@@ -455,6 +459,9 @@ export async function installProject(
           delete manifest[other]![parsed.name];
     }
     const overrides = createRootOverrides(manifest);
+    const peerRules = parsePeerDependencyRules(
+      object(manifest.zyrk) ? manifest.zyrk.peerDependencyRules : undefined,
+    );
     const allDeps = requirements(manifest);
     for (const [name, spec] of Object.entries(allDeps))
       parseRequirement(name, spec);
@@ -567,6 +574,7 @@ export async function installProject(
         releaseAge && gateReleaseAge(metadata, releaseAge, priorNodes);
       resolved = await resolveRequirements({
         overrides,
+        ...(peerRules !== undefined ? { peerDependencyRules: peerRules } : {}),
         limits: options.resolveBudget!,
         preservePlatformVariants: true,
         provider: gate ?? metadata,
@@ -732,8 +740,14 @@ export async function installProject(
       activeResolution.omissions ?? [],
     );
     if (omissionSummary) warnings.push(omissionSummary);
-    const peerSummary = unmetPeerSummary(resolved.unmetPeers ?? []);
+    const { active: activeUnmetPeers } = filterUnmetPeers(
+      resolved.unmetPeers ?? [],
+      peerRules,
+    );
+    const peerSummary = unmetPeerSummary(activeUnmetPeers);
     if (peerSummary) warnings.push(peerSummary);
+    const unmetField =
+      activeUnmetPeers.length > 0 ? { unmetPeers: activeUnmetPeers } : {};
     if (heldBack) warnings.push(heldBack);
     for (const stage of ["preinstall", "install", "postinstall"])
       if (manifest.scripts?.[stage])
@@ -748,6 +762,7 @@ export async function installProject(
         packages: resolved.nodes.length,
         reused: 0,
         warnings,
+        ...unmetField,
         plan: computeDependencyPlan({
           manifests: [{ original: originalManifestDoc, proposed: manifest }],
           priorNodes,
@@ -811,6 +826,7 @@ export async function installProject(
         packages: resolved.nodes.length,
         reused: 0,
         warnings,
+        ...unmetField,
       };
     }
     await txn.setState("fetching");
@@ -948,6 +964,7 @@ export async function installProject(
         packages: activeNodes.length,
         reused: 0,
         warnings,
+        ...unmetField,
       };
     const graph = createGraphDoc(
       activeNodes.map((n) => ({ ...n, deps: n.edges })),
@@ -1063,6 +1080,7 @@ export async function installProject(
         packages: activeNodes.length,
         reused: sharedRealized.reused.length,
         warnings,
+        ...unmetField,
         candidateDigest: reviewedDigest,
         builds,
         buildReviews,
@@ -1338,6 +1356,7 @@ export async function installProject(
       packages: activeNodes.length,
       reused: sharedRealized.reused.length,
       warnings,
+      ...unmetField,
       generationId: published.generationId,
     };
   } catch (cause) {

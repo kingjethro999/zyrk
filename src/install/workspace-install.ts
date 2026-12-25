@@ -1,8 +1,10 @@
 import { sourceProgress, reportLinked } from "./progress.ts";
 import {
   platformOmissionSummary,
+  unmetPeerSummary,
   selectWorkspacePlatform,
 } from "./platform.ts";
+import { filterUnmetPeers, parsePeerDependencyRules } from "./peer-rules.ts";
 /** Multi-importer live workspace installation with one publication journal. */
 import {
   chmod,
@@ -207,6 +209,7 @@ export async function installWorkspaceProject(
               "audit",
               "patches",
               "mutablePackages",
+              "peerDependencyRules",
               ...RELEASE_AGE_KEYS,
             ].includes(k),
         ))
@@ -244,6 +247,9 @@ export async function installWorkspaceProject(
     const mutable = object(manifest.zyrk)
       ? manifest.zyrk.mutablePackages
       : undefined;
+    const peerRules = parsePeerDependencyRules(
+      object(manifest.zyrk) ? manifest.zyrk.peerDependencyRules : undefined,
+    );
     if (
       mutable !== undefined &&
       (!Array.isArray(mutable) || mutable.some((v) => typeof v !== "string"))
@@ -315,6 +321,7 @@ export async function installWorkspaceProject(
         ...(existing && !options.mutation?.dedupe
           ? { previous: existing.graph }
           : {}),
+        ...(peerRules !== undefined ? { peerDependencyRules: peerRules } : {}),
         fresh: mutation.fresh,
         ...options.resolveBudget,
         preservePlatformVariants: true,
@@ -351,6 +358,14 @@ export async function installWorkspaceProject(
     const warnings: string[] = [];
     const omissionSummary = platformOmissionSummary(graph.omissions);
     if (omissionSummary) warnings.push(omissionSummary);
+    const { active: activeUnmetPeers } = filterUnmetPeers(
+      graph.unmetPeers ?? [],
+      peerRules,
+    );
+    const peerSummary = unmetPeerSummary(activeUnmetPeers);
+    if (peerSummary) warnings.push(peerSummary);
+    const unmetField =
+      activeUnmetPeers.length > 0 ? { unmetPeers: activeUnmetPeers } : {};
     if (heldBack) warnings.push(heldBack);
     for (const importer of project.importers)
       for (const stage of ["preinstall", "install", "postinstall"])
@@ -368,6 +383,7 @@ export async function installWorkspaceProject(
         packages: registryNodes(portableGraph).length,
         reused: 0,
         warnings,
+        ...unmetField,
         plan: computeDependencyPlan({
           manifests: manifestChanges.map(({ id, before }) => {
             const { manifest } = importers.get(id)!;
@@ -396,6 +412,7 @@ export async function installWorkspaceProject(
         packages: graph.nodes.length - project.importers.length,
         reused: 0,
         warnings,
+        ...unmetField,
       };
     }
     // Omission applies to importer dev roots; follow all transitive registry and live edges.
@@ -601,6 +618,7 @@ export async function installWorkspaceProject(
         packages: nodes.length,
         reused: 0,
         warnings,
+        ...unmetField,
       };
     options.onProgress?.({ phase: "realizing" });
     const shared = await realizeGraph({
@@ -792,6 +810,7 @@ export async function installWorkspaceProject(
         packages: nodes.length,
         reused: shared.reused.length,
         warnings,
+        ...unmetField,
         candidateDigest: digest,
         builds,
         buildReviews,
@@ -1066,6 +1085,7 @@ export async function installWorkspaceProject(
       packages: nodes.length,
       reused: shared.reused.length,
       warnings,
+      ...unmetField,
       generationId,
     };
   } catch (cause) {

@@ -39,6 +39,10 @@ import {
 } from "./overrides.ts";
 import { releaseAgeError } from "./release-age.ts";
 import { parseRequirement } from "./spec.ts";
+import {
+  isPeerAllowedByRules,
+  type PeerDependencyRules,
+} from "../install/peer-rules.ts";
 
 export type MetadataProvider = {
   readonly origin: string;
@@ -87,6 +91,7 @@ export type ResolveOptions = {
   provider: MetadataProvider;
   requirements: Array<{ name: string; spec: string; optional?: boolean }>;
   overrides?: OverridePolicy;
+  peerDependencyRules?: PeerDependencyRules;
   limits?: Partial<ResolverLimits>;
   platform?: RuntimePlatform;
   preservePlatformVariants?: boolean;
@@ -251,6 +256,7 @@ class ResolverState {
   readonly limits: ResolverLimits;
   readonly platform: RuntimePlatform;
   readonly preservePlatformVariants: boolean;
+  readonly peerDependencyRules: PeerDependencyRules | undefined;
   readonly omissions: ResolutionOmission[] = [];
   /** Latest unmet binding per requester and peer; cleared once satisfied. */
   private readonly unmet = new Map<Occurrence, Map<string, UnmetPeer>>();
@@ -259,6 +265,7 @@ class ResolverState {
   constructor(options: ResolveOptions) {
     this.provider = options.provider;
     this.overrides = options.overrides ?? createRootOverrides({});
+    this.peerDependencyRules = options.peerDependencyRules;
     this.limits = {
       maxNodes: 10000,
       maxDepth: 128,
@@ -592,17 +599,25 @@ class ResolverState {
       // Like npm, refuse only when a direct dependency of the project asks
       // for the peer; deeper conflicts keep the version already in the tree.
       const fallback = lookup.links[0];
-      if (occ.chain.length <= 1 || fallback === undefined)
-        throw peerConflict(occ, spec, lookup.found);
-      let perOcc = this.unmet.get(occ);
-      if (perOcc === undefined) this.unmet.set(occ, (perOcc = new Map()));
-      perOcc.set(spec.name, {
-        peer: spec.name,
-        range: spec.range,
-        found: fallback.child.version,
-        requiredBy: `${occ.name}@${occ.version}`,
-      });
-      return this.attachPeer(occ, spec, fallback.child);
+      if (fallback !== undefined) {
+        const candidate: UnmetPeer = {
+          peer: spec.name,
+          range: spec.range,
+          found: fallback.child.version,
+          requiredBy: `${occ.name}@${occ.version}`,
+        };
+        if (isPeerAllowedByRules(candidate, this.peerDependencyRules)) {
+          this.unmet.get(occ)?.delete(spec.name);
+          return this.attachPeer(occ, spec, fallback.child);
+        }
+        if (occ.chain.length > 1) {
+          let perOcc = this.unmet.get(occ);
+          if (perOcc === undefined) this.unmet.set(occ, (perOcc = new Map()));
+          perOcc.set(spec.name, candidate);
+          return this.attachPeer(occ, spec, fallback.child);
+        }
+      }
+      throw peerConflict(occ, spec, lookup.found);
     }
     this.unmet.get(occ)?.delete(spec.name);
     if (lookup.status === "absent") {
