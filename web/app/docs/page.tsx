@@ -4,7 +4,7 @@ import Link from "next/link";
 import { DocsNavigator, SectionNavigation } from "./docs-navigator";
 import { DocsCodeBlock } from "./code-block";
 import { BrandMark, SiteHeader } from "../site-header";
-import { managerComparison } from "../../lib/comparison";
+import { managerComparison, publishedBenchmarks } from "../../lib/comparison";
 
 const repository = "https://github.com/kingjethro999/zyrk";
 
@@ -49,11 +49,11 @@ const commands = [
   ],
   [
     "zyrk run / zyrk dev",
-    "Run a declared script in its package directory (--workspace <name-or-path>, --filter <pattern>, --recursive, --parallel).",
+    "Run a declared script in its package directory (--workspace, --filter, --filter-prod, --recursive, --parallel, -j, --no-topological, --if-present, --no-bail, --aggregate-output, --dry-run).",
   ],
   [
     "zyrk exec tsc --noEmit",
-    "Run an installed local executable without fetching (--workspace, --filter, --recursive, --parallel).",
+    "Run an installed local executable without fetching (--workspace, --filter, --filter-prod, --recursive, --parallel, -j, --no-topological, --no-bail, --aggregate-output, --dry-run).",
   ],
   ["zyrk dlx <package>", "Fetch and run a temporary tool environment."],
   [
@@ -325,7 +325,7 @@ export default function DocsPage() {
 
             <section id="comparison" className="docs-section">
               <p className="docs-kicker">03 · COMPARISON</p>
-              <h2>Zyrk compared to pnpm, Yarn, and Bun.</h2>
+              <h2>Zyrk compared to pnpm, Yarn, Bun, and npm.</h2>
               <p>
                 Shared content storage already exists in tools like pnpm and
                 Yarn. Zyrk focuses on verified per-user reuse, ordinary{" "}
@@ -342,8 +342,9 @@ export default function DocsPage() {
                         zyrk
                       </th>
                       <th scope="col">pnpm</th>
-                      <th scope="col">Yarn Berry</th>
+                      <th scope="col">Yarn v4</th>
                       <th scope="col">Bun</th>
+                      <th scope="col">npm</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -354,10 +355,53 @@ export default function DocsPage() {
                         <td>{row.pnpm}</td>
                         <td>{row.yarn}</td>
                         <td>{row.bun}</td>
+                        <td>{row.npm}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
+              </div>
+              <div className="benchmark-card">
+                <div className="benchmark-heading">
+                  <p className="eyebrow">
+                    Published ecosystem baselines (2026)
+                  </p>
+                  <p>
+                    Community benchmarks (DEV Community / DeployHQ) testing a
+                    ~200-dependency Next.js app and an ~800-dependency Turborepo
+                    monorepo. Zyrk is kept separate because its measurements ran
+                    on this host against <code>web/</code> (356 packages, warm
+                    install 141s → 16.5s).
+                  </p>
+                </div>
+                <div className="comparison-wrap">
+                  <table className="comparison-table benchmark-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Metric</th>
+                        <th scope="col">Bun (v1.4)</th>
+                        <th scope="col">pnpm (v12)</th>
+                        <th scope="col">Yarn (v4 Berry)</th>
+                        <th scope="col">npm (v12)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {publishedBenchmarks.map((row) => (
+                        <tr key={row.metric}>
+                          <th scope="row">{row.metric}</th>
+                          <td>{row.bun}</td>
+                          <td>{row.pnpm}</td>
+                          <td>{row.yarn}</td>
+                          <td>{row.npm}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="comparison-note">
+                  * Yarn v4 achieves near-zero warm restores when PnP
+                  Zero-Installs are committed to Git.
+                </p>
               </div>
               <SectionNavigation id="comparison" />
             </section>
@@ -400,7 +444,7 @@ export default function DocsPage() {
               </p>
               <DocsCodeBlock
                 code={
-                  'zyrk install\nzyrk workspaces list\nzyrk run --workspace app start\nzyrk run --filter "@ws/*" --parallel test\nzyrk run --filter "app..." build\nzyrk run --filter "...core" --filter "!legacy" check\nzyrk run --recursive build\nzyrk import --from npm'
+                  'zyrk install\nzyrk workspaces list\nzyrk run --workspace app start\nzyrk run --filter "@ws/*" --parallel --aggregate-output test\nzyrk run --filter "app..." -j 4 --if-present build\nzyrk run --filter "{packages/*}[origin/main]" --dry-run check\nzyrk run --filter-prod "...core" --filter "!legacy" build\nzyrk run --recursive build\nzyrk import --from npm'
                 }
               />
               <ul>
@@ -410,20 +454,30 @@ export default function DocsPage() {
                   member.
                 </li>
                 <li>
-                  Use <code>--filter</code> (or <code>-F</code>) for exact names
-                  and relative paths, globs (<code>@ws/*</code>), dependency
-                  closures (<code>app...</code>), dependent closures (
-                  <code>...core</code>), both (<code>...mid...</code>), and
-                  negation (<code>!legacy</code>). Add <code>--parallel</code>{" "}
-                  with <code>run</code> or <code>exec</code> to run selected
-                  packages concurrently with prefixed output lines.
+                  Reference sibling workspaces with <code>workspace:*</code>,{" "}
+                  <code>workspace:^</code>, <code>workspace:~</code>, aliased{" "}
+                  <code>workspace:@scope/pkg@^</code>, or relative paths{" "}
+                  <code>workspace:../pkg</code>.
                 </li>
                 <li>
-                  Recursive and filtered runs execute in dependency order (with
-                  deterministic manifest order fallback if a local cycle
-                  exists). Use <code>zyrk workspaces list</code> (or{" "}
-                  <code>--json</code>) to inspect discovered packages and local
-                  edges.
+                  Use <code>--filter</code> (or <code>-F</code>) and{" "}
+                  <code>--filter-prod</code> for exact names and relative paths,
+                  globs (<code>@ws/*</code>), directory selectors (
+                  <code>{"{packages/*}"}</code>), dependency closures (
+                  <code>app...</code>), dependent closures (<code>...core</code>
+                  ), exclude-self (<code>^</code>), changed-files selectors (
+                  <code>[origin/main]</code>), and negation (
+                  <code>!legacy</code>).
+                </li>
+                <li>
+                  <code>--parallel</code> schedules selected packages in
+                  topological dependency waves by default (breaking cycles
+                  deterministically). Combine with{" "}
+                  <code>-j / --workspace-concurrency &lt;n&gt;</code>,{" "}
+                  <code>--no-topological</code>, <code>--if-present</code>,{" "}
+                  <code>--no-bail</code>, <code>--aggregate-output</code>, and{" "}
+                  <code>--dry-run</code>. Prefixed lines strip unsafe terminal
+                  control sequences while preserving SGR colors.
                 </li>
                 <li>
                   Centralize versions across monorepo packages with root{" "}
@@ -444,7 +498,21 @@ export default function DocsPage() {
                   Override rule order is recorded in the manifest fingerprint so
                   frozen installs reject policy drift.
                 </li>
+                <li>
+                  Configure <code>zyrk.peerDependencyRules</code> in{" "}
+                  <code>package.json</code> to waive expected peer mismatches
+                  (matching pnpm&apos;s <code>allowAny</code>,{" "}
+                  <code>allowedVersions</code> with bare or{" "}
+                  <code>parent@range&gt;peer</code> selectors, and{" "}
+                  <code>ignoreMissing</code>). Unwaived deep mismatches render
+                  as a grouped tree on interactive terminals.
+                </li>
               </ul>
+              <DocsCodeBlock
+                code={
+                  '{\n  "zyrk": {\n    "peerDependencyRules": {\n      "allowedVersions": {\n        "eslint-plugin-import>eslint": "10",\n        "eslint-plugin-jsx-a11y>eslint": "10",\n        "eslint-plugin-react@7>eslint": "10"\n      }\n    }\n  }\n}'
+                }
+              />
               <SectionNavigation id="workspaces-overrides" />
             </section>
 

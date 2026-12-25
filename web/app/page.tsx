@@ -3,7 +3,7 @@ import Link from "next/link";
 import { CopyCommand } from "./copy-command";
 import { PlatformGuide } from "./platform-guide";
 import { BrandMark, SiteHeader } from "./site-header";
-import { managerComparison } from "../lib/comparison";
+import { managerComparison, publishedBenchmarks } from "../lib/comparison";
 
 const repo = "https://github.com/kingjethro999/zyrk";
 const bootstrap =
@@ -351,7 +351,7 @@ export default function Home() {
           <div className="comparison-heading">
             <p className="eyebrow">How Zyrk compares</p>
             <h2>
-              Built alongside pnpm, Yarn, and Bun.
+              Built alongside pnpm, Yarn, Bun, and npm.
               <br />
               <em>Trade-offs in the open.</em>
             </h2>
@@ -370,8 +370,9 @@ export default function Home() {
                     zyrk
                   </th>
                   <th scope="col">pnpm</th>
-                  <th scope="col">Yarn Berry</th>
+                  <th scope="col">Yarn v4</th>
                   <th scope="col">Bun</th>
+                  <th scope="col">npm</th>
                 </tr>
               </thead>
               <tbody>
@@ -382,10 +383,51 @@ export default function Home() {
                     <td>{row.pnpm}</td>
                     <td>{row.yarn}</td>
                     <td>{row.bun}</td>
+                    <td>{row.npm}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+          <div className="benchmark-card">
+            <div className="benchmark-heading">
+              <p className="eyebrow">Published ecosystem baselines (2026)</p>
+              <p>
+                Reference figures from community benchmarks (DEV Community /
+                DeployHQ) on a ~200-dependency Next.js app and an
+                ~800-dependency Turborepo monorepo. Zyrk is omitted here because
+                it was measured on a different host and project (
+                <code>web/</code>, 356 packages, warm install 141s → 16.5s).
+              </p>
+            </div>
+            <div className="comparison-wrap">
+              <table className="comparison-table benchmark-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Metric</th>
+                    <th scope="col">Bun (v1.4)</th>
+                    <th scope="col">pnpm (v12)</th>
+                    <th scope="col">Yarn (v4 Berry)</th>
+                    <th scope="col">npm (v12)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {publishedBenchmarks.map((row) => (
+                    <tr key={row.metric}>
+                      <th scope="row">{row.metric}</th>
+                      <td>{row.bun}</td>
+                      <td>{row.pnpm}</td>
+                      <td>{row.yarn}</td>
+                      <td>{row.npm}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="comparison-note">
+              * Yarn v4 reports near-zero warm restores when
+              Plug&apos;n&apos;Play Zero-Installs are committed directly to Git.
+            </p>
           </div>
           <p className="comparison-note">
             Warm install figure was measured on this host against{" "}

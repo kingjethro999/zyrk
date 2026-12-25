@@ -905,7 +905,7 @@ h2 {
 }
 .comparison-table {
   width: 100%;
-  min-width: 680px;
+  min-width: 820px;
   border-collapse: collapse;
   font-size: 12px;
   line-height: 1.6;
@@ -955,6 +955,36 @@ h2 {
   color: #9fe0d3;
   background: var(--teal-wash);
   font: 0.92em var(--mono);
+}
+.benchmark-card {
+  margin-top: 28px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-elevated);
+}
+.benchmark-heading {
+  max-width: 720px;
+  margin-bottom: 16px;
+}
+.benchmark-heading > p:not(.eyebrow) {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.benchmark-heading code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #9fe0d3;
+  background: var(--teal-wash);
+  font: 0.92em var(--mono);
+}
+.benchmark-table {
+  min-width: 620px;
+}
+.benchmark-table tbody td {
+  font-family: var(--mono);
+  color: var(--ink);
 }
 
 .workflow-section {

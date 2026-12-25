@@ -13,7 +13,7 @@ export const docsIndex: readonly DocsEntry[] = [
   {
     id: "comparison",
     title: "Manager comparison",
-    text: "pnpm bun yarn berry compare storage linking speed benchmark warm install verification lockfile scripts workspaces",
+    text: "pnpm bun yarn berry npm compare storage linking speed benchmark warm install cold monorepo disk usage verification lockfile scripts workspaces",
   },
   {
     id: "commands",
@@ -23,7 +23,7 @@ export const docsIndex: readonly DocsEntry[] = [
   {
     id: "workspaces-overrides",
     title: "Workspaces and overrides",
-    text: "workspace workspaces list catalog catalogs catalog:default --filter -F --parallel glob closure negation recursive import from npm overrides nested selectors direct fingerprint root-only live members",
+    text: "workspace workspaces list catalog catalogs catalog:default aliased relative path --filter -F --filter-prod --parallel -j --workspace-concurrency --no-topological --if-present --no-bail --aggregate-output --dry-run git ref glob closure negation recursive peerDependencyRules allowAny allowedVersions ignoreMissing eslint import from npm overrides nested selectors direct fingerprint root-only live members",
   },
   {
     id: "compatibility",
